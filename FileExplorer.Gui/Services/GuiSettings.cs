@@ -35,6 +35,24 @@ public static class GuiSettings
         set => SetBool("sort_descending", value);
     }
 
+    public static bool GridView
+    {
+        get => GetBool("grid_view", true);
+        set => SetBool("grid_view", value);
+    }
+
+    public static bool ShowHiddenFiles
+    {
+        get => GetBool("show_hidden_files", true);
+        set => SetBool("show_hidden_files", value);
+    }
+
+    public static string? ColumnWidths
+    {
+        get => GetString("column_widths");
+        set => SetString("column_widths", value);
+    }
+
     public static string? ListColumns
     {
         get => GetString("list_columns");

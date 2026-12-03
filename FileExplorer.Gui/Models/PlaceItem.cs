@@ -22,6 +22,9 @@ public class PlaceItem : ViewModelBase
     private bool _isCollapsed;
     private string _path = "";
     private bool _isMounted = true;
+    private double? _usedFraction;
+
+    public const double NearlyFullThreshold = 0.9;
 
     public required string Name { get; set; }
 
@@ -62,6 +65,24 @@ public class PlaceItem : ViewModelBase
     public int SortIndex { get; init; }
     public bool CanDismount => !IsHeader && IsMounted && (Category == PlaceCategory.Devices || Category == PlaceCategory.Network) && !string.IsNullOrEmpty(Path) && Path != "/" && !Path.StartsWith("sftp://") && !Path.StartsWith("smb://") && !Path.StartsWith("ftp://") && !Path.StartsWith("dav://") && !Path.StartsWith("davs://") && !Path.StartsWith("network:") && !Path.StartsWith("/dev/") && !KdeConnectService.IsDeviceUri(DevicePath);
     public bool IsNetworkHeader => IsHeader && Category == PlaceCategory.Network;
+
+    public double? UsedFraction
+    {
+        get => _usedFraction;
+        set
+        {
+            if (SetProperty(ref _usedFraction, value))
+            {
+                OnPropertyChanged(nameof(HasUsage));
+                OnPropertyChanged(nameof(UsedPercent));
+                OnPropertyChanged(nameof(IsNearlyFull));
+            }
+        }
+    }
+
+    public bool HasUsage => UsedFraction.HasValue;
+    public double UsedPercent => (UsedFraction ?? 0) * 100;
+    public bool IsNearlyFull => UsedFraction >= NearlyFullThreshold;
 
     public bool IsVisible
     {

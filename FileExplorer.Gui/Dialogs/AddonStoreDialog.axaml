@@ -79,8 +79,17 @@
                      x:Name="SearchBox"
                      CornerRadius="6"
                      FontSize="12"
-                     Watermark="{markup:Translate Key=AddonStoreSearch}"
-                     TextChanged="OnSearchChanged"/>
+                     PlaceholderText="{markup:Translate Key=AddonStoreSearch}"
+                     TextChanged="OnSearchChanged">
+                <TextBox.InnerLeftContent>
+                    <Image Source="{markup:Icon Key=search}"
+                           Width="14"
+                           Height="14"
+                           Opacity="0.6"
+                           Margin="8,0,0,0"
+                           VerticalAlignment="Center"/>
+                </TextBox.InnerLeftContent>
+            </TextBox>
 
             <Button Grid.Column="1"
                     x:Name="RefreshButton"

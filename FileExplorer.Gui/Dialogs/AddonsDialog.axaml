@@ -2,11 +2,12 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:markup="using:FileExplorer.Gui.Markup"
         xmlns:vm="using:FileExplorer.Gui.ViewModels"
+        xmlns:services="using:FileExplorer.Gui.Services"
         x:Class="FileExplorer.Gui.Dialogs.AddonsDialog"
         Title="{markup:Translate Key=Addons}"
-        Width="720"
+        Width="900"
         Height="540"
-        MinWidth="560"
+        MinWidth="720"
         MinHeight="520"
         WindowStartupLocation="CenterOwner"
         Background="#242426"
@@ -22,6 +23,79 @@
                     Value="Stretch"/>
             <Setter Property="HorizontalContentAlignment"
                     Value="Center"/>
+        </Style>
+
+        <Style Selector="Border.grip">
+            <Setter Property="Background"
+                    Value="Transparent"/>
+            <Setter Property="Padding"
+                    Value="4,10"/>
+            <Setter Property="Margin"
+                    Value="0,0,6,0"/>
+            <Setter Property="VerticalAlignment"
+                    Value="Top"/>
+        </Style>
+
+        <Style Selector="Border.grip Rectangle">
+            <Setter Property="Width"
+                    Value="14"/>
+            <Setter Property="Height"
+                    Value="2"/>
+            <Setter Property="RadiusX"
+                    Value="1"/>
+            <Setter Property="RadiusY"
+                    Value="1"/>
+            <Setter Property="Fill"
+                    Value="#777777"/>
+        </Style>
+
+        <Style Selector="Border.grip:pointerover Rectangle">
+            <Setter Property="Fill"
+                    Value="#CCCCCC"/>
+        </Style>
+
+        <Style Selector="ListBoxItem:selected Border.grip Rectangle">
+            <Setter Property="Fill"
+                    Value="#B0FFFFFF"/>
+        </Style>
+
+        <Style Selector="ListBoxItem:selected Border.grip:pointerover Rectangle">
+            <Setter Property="Fill"
+                    Value="#FFFFFF"/>
+        </Style>
+
+        <Style Selector="TextBlock.details">
+            <Setter Property="Foreground"
+                    Value="#888888"/>
+        </Style>
+
+        <Style Selector="ListBoxItem:selected TextBlock.details">
+            <Setter Property="Foreground"
+                    Value="#D0E0E0E0"/>
+        </Style>
+
+        <Style Selector="ListBox.searching Border.grip">
+            <Setter Property="IsVisible"
+                    Value="False"/>
+        </Style>
+
+        <Style Selector="ListBox#AddonsList > ListBoxItem">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <TransformOperationsTransition Property="RenderTransform"
+                                                   Duration="0:0:0.12"/>
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="Grid.dragging">
+            <Setter Property="Opacity"
+                    Value="0.3"/>
+        </Style>
+
+        <Style Selector="Border#DragPreview Grid.dragging">
+            <Setter Property="Opacity"
+                    Value="1"/>
         </Style>
 
         <Style Selector="Button.donate">
@@ -52,9 +126,29 @@
                    Margin="0,0,0,12"/>
 
         <Grid Grid.Row="1"
+              RowDefinitions="Auto,*"
               ColumnDefinitions="*,Auto">
 
-            <Border Grid.Column="0"
+            <TextBox Grid.Row="0"
+                     Grid.Column="0"
+                     x:Name="SearchBox"
+                     CornerRadius="6"
+                     FontSize="12"
+                     Margin="0,0,0,8"
+                     PlaceholderText="{markup:Translate Key=AddonStoreSearch}"
+                     TextChanged="OnSearchChanged">
+                <TextBox.InnerLeftContent>
+                    <Image Source="{markup:Icon Key=search}"
+                           Width="14"
+                           Height="14"
+                           Opacity="0.6"
+                           Margin="8,0,0,0"
+                           VerticalAlignment="Center"/>
+                </TextBox.InnerLeftContent>
+            </TextBox>
+
+            <Border Grid.Row="1"
+                    Grid.Column="0"
                     Background="#1E1E20"
                     BorderBrush="#333333"
                     BorderThickness="1"
@@ -63,17 +157,40 @@
                     <ListBox x:Name="AddonsList"
                              Background="Transparent"
                              SelectionChanged="OnSelectionChanged">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel/>
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="vm:AddonItemViewModel">
-                                <Grid ColumnDefinitions="Auto,Auto,*,Auto"
+                                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto"
+                                      Classes.dragging="{Binding IsDragging}"
                                       Margin="0,4">
 
-                                    <CheckBox Grid.Column="0"
+                                    <Border Grid.Column="0"
+                                            Classes="grip"
+                                            Cursor="{x:Static services:GrabCursors.OpenHand}"
+                                            PointerPressed="OnGripPressed"
+                                            PointerMoved="OnGripMoved"
+                                            PointerReleased="OnGripReleased"
+                                            PointerCaptureLost="OnGripCaptureLost">
+                                        <StackPanel Spacing="3">
+                                            <Rectangle/>
+
+                                            <Rectangle/>
+
+                                            <Rectangle/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <CheckBox Grid.Column="1"
                                               IsChecked="{Binding IsEnabled}"
                                               ToolTip.Tip="{markup:Translate Key=AddonEnabled}"
                                               VerticalAlignment="Top"/>
 
-                                    <Image Grid.Column="1"
+                                    <Image Grid.Column="2"
                                            Source="{Binding Icon}"
                                            IsVisible="{Binding HasIcon}"
                                            Width="32"
@@ -81,17 +198,17 @@
                                            Margin="0,0,10,0"
                                            VerticalAlignment="Top"/>
 
-                                    <StackPanel Grid.Column="2"
+                                    <StackPanel Grid.Column="3"
                                                 Spacing="2">
 
                                         <TextBlock Text="{Binding Name}"
                                                    FontWeight="SemiBold"
                                                    FontSize="13"/>
 
-                                        <TextBlock Text="{Binding Details}"
+                                        <TextBlock Classes="details"
+                                                   Text="{Binding Details}"
                                                    IsVisible="{Binding HasDetails}"
-                                                   FontSize="11"
-                                                   Foreground="#888888"/>
+                                                   FontSize="11"/>
 
                                         <TextBlock Text="{Binding Description}"
                                                    IsVisible="{Binding HasDescription}"
@@ -112,7 +229,7 @@
                                                    Foreground="#FF7B72"/>
                                     </StackPanel>
 
-                                    <ItemsControl Grid.Column="3"
+                                    <ItemsControl Grid.Column="4"
                                                   ItemsSource="{Binding Donations}"
                                                   IsVisible="{Binding HasDonations}"
                                                   Margin="8,0,0,0"
@@ -151,23 +268,29 @@
                                Margin="24"
                                HorizontalAlignment="Center"
                                VerticalAlignment="Center"/>
+
+                    <Canvas x:Name="DragLayer"
+                            IsHitTestVisible="False"
+                            ClipToBounds="True">
+                        <Border x:Name="DragPreview"
+                                IsVisible="False"
+                                Background="#2E2E32"
+                                BorderBrush="{DynamicResource AccentBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                BoxShadow="0 6 16 0 #90000000">
+                            <ContentControl x:Name="DragPreviewContent"/>
+                        </Border>
+                    </Canvas>
                 </Panel>
             </Border>
 
-            <StackPanel Grid.Column="1"
+            <StackPanel Grid.Row="0"
+                        Grid.RowSpan="2"
+                        Grid.Column="1"
                         Width="230"
                         Spacing="8"
                         Margin="12,0,0,0">
-
-                <Button x:Name="MoveUpButton"
-                        Classes="side"
-                        Content="{markup:Translate Key=MoveUp}"
-                        Click="OnMoveUpClick"/>
-
-                <Button x:Name="MoveDownButton"
-                        Classes="side"
-                        Content="{markup:Translate Key=MoveDown}"
-                        Click="OnMoveDownClick"/>
 
                 <Button x:Name="SettingsButton"
                         Classes="side"

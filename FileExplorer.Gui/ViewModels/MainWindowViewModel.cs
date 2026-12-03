@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -39,15 +40,17 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly string _associationsPath;
 
     private string _searchQuery = "";
-    private bool _showHiddenFiles = true;
+    private bool _showHiddenFiles = GuiSettings.ShowHiddenFiles;
     private int _gridNameLines = NormalizeGridNameLines(GuiSettings.GridNameLines);
     private FileItemComparer _sortComparer = new(Enum.TryParse(GuiSettings.SortColumn, out SortColumn column) ? column : SortColumn.Name, GuiSettings.SortDescending);
     private string _statusText = "";
     private DateTime _statusHoldUntil;
-    private bool _isGridView = true;
+    private bool _isGridView = GuiSettings.GridView;
     private bool _isDualPane;
     private bool _isTriplePane;
     private double _colNameWidth = 260;
+    private const string NameColumnId = "name";
+    private const double NameColumnMinWidth = 100;
     public event Action<string>? ScriptOpenRequested;
     public event Action<NetworkConnectionInfo>? NetworkLoginRequested;
     public event Action<PaneViewModel, string, bool>? NetworkServerLoginRequested;
@@ -59,6 +62,8 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     public FileUndoService UndoHistory => _undoHistory ??= new(_operationService);
     public Func<TransferConflict, Task<ConflictResolution>>? ConflictResolver { get; set; }
     public Func<string, Task<bool>>? ElevationConfirm { get; set; }
+    public Func<string, Task<string?>>? PasswordPrompt { get; set; }
+    public Func<string, Task<bool>>? PermanentDeleteConfirm { get; set; }
     public Func<string, Task<bool>>? BringConfirm { get; set; }
     private bool _isPathEditing;
     private PaneViewModel _activePane;
@@ -74,6 +79,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _isGridView, value))
             {
+                GuiSettings.GridView = value;
                 OnPropertyChanged(nameof(IsListView));
             }
         }
@@ -115,6 +121,43 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     {
         get => Columns.Modified.Width;
         set => Columns.Modified.Width = value;
+    }
+
+    public void SaveColumnWidths()
+    {
+        IEnumerable<string> widths = Columns.All.Select(c => $"{c.Id}={c.Width.ToString(CultureInfo.InvariantCulture)}");
+        GuiSettings.ColumnWidths = string.Join(',', widths.Prepend($"{NameColumnId}={ColNameWidth.ToString(CultureInfo.InvariantCulture)}"));
+    }
+
+    private void LoadColumnWidths()
+    {
+        string? saved = GuiSettings.ColumnWidths;
+        if (saved == null)
+        {
+            return;
+        }
+
+        foreach (string entry in saved.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int separator = entry.IndexOf('=');
+            if (separator <= 0 || !double.TryParse(entry[(separator + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out double width))
+            {
+                continue;
+            }
+
+            string id = entry[..separator];
+            if (id == NameColumnId)
+            {
+                _colNameWidth = Math.Max(NameColumnMinWidth, width);
+                continue;
+            }
+
+            ListColumn? column = Columns.Find(id);
+            if (column != null)
+            {
+                column.Width = Math.Max(column.MinWidth, width);
+            }
+        }
     }
 
     public ObservableCollection<OperationProgressViewModel> Operations { get; } = new();
@@ -398,6 +441,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _showHiddenFiles, value))
             {
+                GuiSettings.ShowHiddenFiles = value;
                 Logger.LogI($"Toggled hidden files: {value}");
                 ReloadPanes();
             }
@@ -545,6 +589,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         _selectedPickerFilter = pickerOptions?.Filters.FirstOrDefault();
         _pickerFilterPatterns = _selectedPickerFilter?.Patterns.Select(GlobToRegex).ToList() ?? new();
         _pickerSelectedName = pickerOptions?.InitialName ?? "";
+        LoadColumnWidths();
 
         Pane1 = CreatePane();
         Pane2 = CreatePane();
@@ -999,6 +1044,48 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private static bool HasDriveUsage(PlaceItem place)
+    {
+        if (place.IsHeader || !place.IsMounted || !Path.IsPathRooted(place.Path) || place.Path.StartsWith("/dev/"))
+        {
+            return false;
+        }
+
+        return place.Category switch
+        {
+            PlaceCategory.Places => PathManager.IsRoot(place.Path),
+            PlaceCategory.Devices or PlaceCategory.Network => true,
+            _ => false,
+        };
+    }
+
+    private void RefreshDriveUsage()
+    {
+        foreach (PlaceItem place in Places)
+        {
+            if (!HasDriveUsage(place))
+            {
+                place.UsedFraction = null;
+                continue;
+            }
+
+            string path = place.Path;
+            Task.Run(() => FileUtils.GetUsedFraction(path)).ContinueWith(t =>
+            {
+                double? fraction = t.IsCompletedSuccessfully ? t.Result : null;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (place.Path != path)
+                    {
+                        return;
+                    }
+
+                    place.UsedFraction = fraction;
+                });
+            });
+        }
+    }
+
     private static bool IsSamePlace(PlaceItem a, PlaceItem b)
     {
         return a.Category == b.Category
@@ -1373,6 +1460,8 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                     .Concat(localPlaces)
                     .Concat(Places.Where(p => p.Category == PlaceCategory.Network))
                     .ToList());
+
+                RefreshDriveUsage();
             });
 
             List<NetworkBookmark> savedBookmarks = _networkBookmarkService.GetBookmarks();
@@ -1530,6 +1619,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                     .Concat(extraPlaces)
                     .ToList());
                 UpdateActiveBreadcrumbs();
+                RefreshDriveUsage();
             });
         });
     }
@@ -2119,7 +2209,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         using CancellationTokenSource cts = new();
         CancellationToken token = cts.Token;
-        bool retryElevated = false;
+        List<string> undeleted = new();
 
         string destName = PathManager.GetName(destinationDirectory);
         if (string.IsNullOrEmpty(destName))
@@ -2153,13 +2243,14 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             ClipboardMode mode = isCopy ? ClipboardMode.Copy : ClipboardMode.Cut;
             List<TransferStep> steps = new();
-            List<string> targets = await Task.Run(() => _operationService.TransferAsync(destinationDirectory, mode, pathList, ConflictResolver, steps, progress, token, applyRules), token);
+            List<string> targets = await Task.Run(() => _operationService.TransferAsync(destinationDirectory, mode, pathList, ConflictResolver, steps, progress, token, applyRules, undeleted), token);
             RecordTransfer(steps, isCopy);
             progressView.Status = LocalizationService.Get("FinishingTransfer");
             progressView.Item = "";
             await WaitForTargetsAsync(targets, token);
             StatusText = LocalizationService.Get($"{operation}Completed");
             TransferCompleted?.Invoke(destinationDirectory, targets);
+            _ = DeleteUndeletedSourcesAsync(undeleted);
             return true;
         }
         catch (OperationCanceledException)
@@ -2167,9 +2258,8 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             StatusText = LocalizationService.Get($"{operation}Cancelled");
             return false;
         }
-        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex))
+        catch (Exception ex) when (CanElevateTransfer(ex, pathList, destinationDirectory))
         {
-            retryElevated = true;
         }
         catch (Exception ex)
         {
@@ -2183,7 +2273,25 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             Refresh();
         }
 
-        return retryElevated && await TransferElevatedAsync(pathList, destinationDirectory, isCopy);
+        return await TransferElevatedAsync(pathList, destinationDirectory, isCopy);
+    }
+
+    private static bool CanElevateTransfer(Exception ex, List<string> sources, string destinationDirectory)
+    {
+        if (PathManager.IsRemote(destinationDirectory) && !RemoteElevatedService.Supports(destinationDirectory))
+        {
+            return false;
+        }
+
+        return ElevatedFileService.IsPermissionError(ex, destinationDirectory) || sources.Any(source => ElevatedFileService.IsPermissionError(ex, source));
+    }
+
+    private async Task DeleteUndeletedSourcesAsync(List<string> undeleted)
+    {
+        List<string> remaining = await Task.Run(() => undeleted
+            .Where(path => RemoteElevatedService.Supports(path) && !undeleted.Any(other => path.StartsWith(other + "/", StringComparison.Ordinal)) && EntryExists(path))
+            .ToList());
+        await DeleteElevatedAsync(remaining, true);
     }
 
     public async Task<(bool Success, string Error)> CompressItemsAsync(IReadOnlyList<string> paths, string destinationPath, string format, string? password)
@@ -2282,13 +2390,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             return false;
         }
 
-        ElevatedScript script = new();
-        foreach (TransferStep step in steps)
-        {
-            script.Transfer(step, isCopy);
-        }
-
-        if (!await RunElevatedScriptAsync(script))
+        if (!await RunElevatedTransferAsync(steps, destinationDirectory, isCopy))
         {
             return false;
         }
@@ -2308,6 +2410,209 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         StatusText = LocalizationService.Get($"{operation}Completed");
         TransferCompleted?.Invoke(destinationDirectory, steps.Select(step => step.Target).ToList());
         return true;
+    }
+
+    private async Task<bool> RunElevatedTransferAsync(List<TransferStep> steps, string destinationDirectory, bool isCopy)
+    {
+        if (steps.Count == 0)
+        {
+            return false;
+        }
+
+        if (RemoteElevatedService.GetCommonSide(steps.Select(step => step.Source).Append(destinationDirectory)) != null)
+        {
+            ElevatedScript script = new();
+            foreach (TransferStep step in steps)
+            {
+                script.Transfer(step, isCopy);
+            }
+
+            return await RunElevatedScriptAsync(script);
+        }
+
+        Dictionary<string, RemoteSession> sessions = new(StringComparer.Ordinal);
+        List<string> stagingDirectories = new();
+        try
+        {
+            return await RunStagedTransferAsync(steps, destinationDirectory, isCopy, sessions, stagingDirectories);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText = LocalizationService.Get(isCopy ? "CopyCancelled" : "MoveCancelled");
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StatusText = LocalizationService.Format(isCopy ? "CopyFailed" : "MoveFailed", ex.Message);
+            return false;
+        }
+        finally
+        {
+            await Task.Run(() => DeleteStaging(stagingDirectories));
+            Refresh();
+        }
+    }
+
+    private async Task<bool> RunStagedTransferAsync(List<TransferStep> steps, string destinationDirectory, bool isCopy, Dictionary<string, RemoteSession> sessions, List<string> stagingDirectories)
+    {
+        string? staging = await CreateStagingAsync(destinationDirectory, sessions, stagingDirectories);
+        if (staging == null)
+        {
+            return false;
+        }
+
+        bool elevatePlacement = PathManager.IsRemote(destinationDirectory) || ElevatedFileService.NeedsElevation(destinationDirectory);
+        string destinationName = PathManager.GetName(destinationDirectory);
+        ElevatedScript placement = new();
+        for (int i = 0; i < steps.Count; i++)
+        {
+            TransferStep step = steps[i];
+            string slot = Path.Combine(staging, i.ToString());
+            string? staged = await StageAsync(step.Source, slot, destinationName, sessions, stagingDirectories);
+            if (staged == null)
+            {
+                return false;
+            }
+
+            placement.Transfer(step with { Source = staged }, elevatePlacement);
+        }
+
+        bool placed = elevatePlacement
+            ? await RunElevatedScriptAsync(placement, sessions)
+            : await RunElevatedOperationAsync(token => ElevatedFileService.RunUnprivilegedAsync(placement, token));
+        if (!placed)
+        {
+            return false;
+        }
+
+        return isCopy || await DeleteTransferredSourcesAsync(steps.Select(step => step.Source).ToList(), sessions);
+    }
+
+    private async Task<string?> StageAsync(string source, string slot, string destinationName, Dictionary<string, RemoteSession> sessions, List<string> stagingDirectories)
+    {
+        string staged = Path.Combine(slot, PathManager.GetName(source));
+        try
+        {
+            await CopyToStagingAsync(source, slot, destinationName);
+            return staged;
+        }
+        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex, source))
+        {
+        }
+
+        string? sourceStaging = await CreateStagingAsync(source, sessions, stagingDirectories);
+        if (sourceStaging == null)
+        {
+            return null;
+        }
+
+        string readable = Path.Combine(sourceStaging, PathManager.GetName(source));
+        if (!await RunElevatedScriptAsync(new ElevatedScript().Copy(source, readable), sessions))
+        {
+            return null;
+        }
+
+        await Task.Run(() => DeleteStaging([slot]));
+        await CopyToStagingAsync(readable, slot, destinationName);
+        return staged;
+    }
+
+    private async Task CopyToStagingAsync(string source, string slot, string destinationName)
+    {
+        using CancellationTokenSource cts = new();
+        CancellationToken token = cts.Token;
+        OperationProgressViewModel progressView = new()
+        {
+            Title = LocalizationService.Format("CopyTitleOne", 1, destinationName),
+            Text = PathManager.GetName(source),
+            Status = LocalizationService.Get("Calculating"),
+            Icon = IconService.Get("copy"),
+            CancelAction = () => cts.Cancel(),
+        };
+        AddOperation(progressView);
+
+        Progress<FileTransferProgress> progress = new(p =>
+        {
+            progressView.Value = p.Percent;
+            progressView.Status = $"{FileUtils.FormatSpeed(p.BytesPerSecond)} — {FormatEta(p.EstimatedRemaining)}";
+            progressView.Item = p.CurrentItemName;
+        });
+
+        try
+        {
+            await Task.Run(async () =>
+            {
+                Directory.CreateDirectory(slot);
+                await _operationService.TransferAsync(slot, ClipboardMode.Copy, [source], progress, token);
+            }, token);
+        }
+        finally
+        {
+            progressView.CancelAction = null;
+            RemoveOperation(progressView);
+        }
+    }
+
+    private async Task<string?> CreateStagingAsync(string path, Dictionary<string, RemoteSession> sessions, List<string> stagingDirectories)
+    {
+        string side = RemoteElevatedService.GetSide(path);
+        if (side.Length == 0)
+        {
+            string local = Directory.CreateTempSubdirectory("ferret-").FullName;
+            stagingDirectories.Add(local);
+            return local;
+        }
+
+        RemoteSession? session = await GetRemoteSessionAsync(side, sessions);
+        if (session == null)
+        {
+            return null;
+        }
+
+        (string? remote, string error) = await RemoteElevatedService.CreateStagingAsync(session);
+        if (remote == null)
+        {
+            StatusText = LocalizationService.Format("ElevatedOperationFailed", error);
+            return null;
+        }
+
+        stagingDirectories.Add(remote);
+        return remote;
+    }
+
+    private async Task<bool> DeleteTransferredSourcesAsync(List<string> sources, Dictionary<string, RemoteSession> sessions)
+    {
+        try
+        {
+            await Task.Run(() => _operationService.Delete(sources, true));
+            return true;
+        }
+        catch (Exception ex) when (sources.Any(source => ElevatedFileService.IsPermissionError(ex, source)))
+        {
+        }
+
+        ElevatedScript script = new();
+        foreach (string source in sources)
+        {
+            script.Delete(source);
+        }
+
+        return await RunElevatedScriptAsync(script, sessions);
+    }
+
+    private void DeleteStaging(List<string> directories)
+    {
+        foreach (string directory in directories)
+        {
+            try
+            {
+                _operationService.Delete([directory], true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _ = Logger.LogW($"Could not remove staging directory {directory}: {ex.Message}");
+            }
+        }
     }
 
     private static async Task WaitForTargetsAsync(List<string> targets, CancellationToken token)
@@ -2573,17 +2878,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     public string? FindSavedNetworkUri(string path)
     {
-        if (!GvfsPath.TryGetMountRoot(path, out string mountRoot) || GvfsPath.MountNameToUri(Path.GetFileName(mountRoot)) is not { } derived)
-        {
-            return null;
-        }
-
-        Uri target = new(derived);
-        return _networkBookmarkService.GetBookmarks()
-            .FirstOrDefault(b => Uri.TryCreate(b.Uri, UriKind.Absolute, out Uri? saved)
-                                 && string.Equals(saved.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase)
-                                 && string.Equals(saved.Host, target.Host, StringComparison.OrdinalIgnoreCase))
-            ?.Uri;
+        return _networkBookmarkService.FindUri(path);
     }
 
     public static bool IsMountableUri(string uri)
@@ -3212,7 +3507,8 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             return await CreateSymlinksElevatedAsync(paths.ToList(), dir);
         }
 
-        (List<string> created, List<string> errors) = await _operationService.CreateSymlinksAsync(dir, paths, ConflictResolver);
+        List<string> denied = new();
+        (List<string> created, List<string> errors) = await _operationService.CreateSymlinksAsync(dir, paths, ConflictResolver, denied);
         UndoHistory.Record(FileUndoKind.Link, created.Select(link => (Path: link, Other: new FileInfo(link).LinkTarget ?? "")).Where(link => link.Other.Length > 0));
         if (errors.Count > 0)
         {
@@ -3225,6 +3521,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         Refresh();
+        if (denied.Count > 0)
+        {
+            created.AddRange(await CreateSymlinksElevatedAsync(denied, dir));
+        }
+
         return created;
     }
 
@@ -3322,7 +3623,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             StatusText = LocalizationService.Get($"{operation}Cancelled");
         }
-        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex))
+        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex, paths[0]))
         {
             retryElevated = true;
         }
@@ -3341,6 +3642,26 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         if (retryElevated)
         {
             await DeleteElevatedAsync(paths.Where(EntryExists).ToList(), permanent);
+            return;
+        }
+
+        if (!permanent && !token.IsCancellationRequested)
+        {
+            await DeleteUntrashableAsync(paths);
+        }
+    }
+
+    private async Task DeleteUntrashableAsync(List<string> paths)
+    {
+        List<string> remaining = await Task.Run(() => paths.Where(path => PathManager.IsRemote(path) && EntryExists(path)).ToList());
+        if (remaining.Count == 0 || PermanentDeleteConfirm == null)
+        {
+            return;
+        }
+
+        if (await PermanentDeleteConfirm(LocalizationService.Format("RemoteTrashUnsupported", DescribeTargets(remaining))))
+        {
+            await DeletePathsAsync(remaining, true);
         }
     }
 
@@ -3408,7 +3729,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             _operationService.Rename(item.FullPath, newName);
             UndoHistory.Record(FileUndoKind.Rename, [(item.FullPath, Path.Combine(PathManager.GetParent(item.FullPath), newName))]);
         }
-        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex))
+        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex, item.FullPath))
         {
             _ = RenameElevatedAsync(item.FullPath, newName);
             return;
@@ -3469,6 +3790,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 _operationService.Rename(rename.Path, tempName);
                 staged.Add((Path.Combine(directory, tempName), Path.GetFileName(rename.Path), rename.NewName));
             }
+            catch (Exception ex) when (staged.Count == 0 && ElevatedFileService.IsPermissionError(ex, rename.Path))
+            {
+                _ = BulkRenameElevatedAsync(renames);
+                return;
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 ReportFileError("RenameFailed", ex);
@@ -3481,6 +3807,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 _operationService.Rename(rename.Path, rename.NewName);
                 done.Add((rename.Path, Path.Combine(Path.GetDirectoryName(rename.Path) ?? "", rename.NewName)));
+            }
+            catch (Exception ex) when (staged.Count == 0 && done.Count == 0 && ElevatedFileService.IsPermissionError(ex, rename.Path))
+            {
+                _ = BulkRenameElevatedAsync(renames);
+                return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -3579,7 +3910,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                     created.Add(copy);
                 }
             }
-            catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex))
+            catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex, paths[i]))
             {
                 _ = DuplicateElevatedAsync(paths.Skip(i).ToList());
                 break;
@@ -3691,13 +4022,53 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         return !script.IsEmpty && await ConfirmElevationAsync(message) && await RunElevatedScriptAsync(script);
     }
 
-    private async Task<bool> RunElevatedScriptAsync(ElevatedScript script)
+    private async Task<bool> RunElevatedScriptAsync(ElevatedScript script, Dictionary<string, RemoteSession>? sessions = null)
     {
         if (script.IsEmpty)
         {
             return false;
         }
 
+        string? side = RemoteElevatedService.GetCommonSide(script.Arguments);
+        if (side == "")
+        {
+            return await RunElevatedOperationAsync(token => ElevatedFileService.RunAsync(script, token));
+        }
+
+        RemoteSession? session = await GetRemoteSessionAsync(side, sessions ?? new());
+        return session != null && await RunElevatedOperationAsync(token => RemoteElevatedService.RunAsync(session, script, token));
+    }
+
+    private async Task<RemoteSession?> GetRemoteSessionAsync(string? side, Dictionary<string, RemoteSession> sessions)
+    {
+        if (side == null || !RemoteElevatedService.Supports(side))
+        {
+            StatusText = LocalizationService.Format("ElevatedOperationFailed", LocalizationService.Get("ElevationUnsupportedLocation"));
+            return null;
+        }
+
+        if (sessions.TryGetValue(side, out RemoteSession? existing))
+        {
+            return existing;
+        }
+
+        (RemoteSession? session, string? error) = await RemoteElevationPrompt.RequestAsync(side, _networkBookmarkService, PasswordPrompt);
+        if (error != null)
+        {
+            StatusText = LocalizationService.Format("ElevatedOperationFailed", error);
+            _ = Logger.LogW($"Remote elevation failed: {error}");
+        }
+
+        if (session != null)
+        {
+            sessions[side] = session;
+        }
+
+        return session;
+    }
+
+    private async Task<bool> RunElevatedOperationAsync(Func<CancellationToken, Task<ElevatedResult>> operation)
+    {
         using CancellationTokenSource cts = new();
         OperationProgressViewModel progressView = new()
         {
@@ -3712,7 +4083,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         ElevatedResult result;
         try
         {
-            result = await ElevatedFileService.RunAsync(script, cts.Token);
+            result = await operation(cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -3830,6 +4201,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             await Task.Run(() => File.Copy(template, fullPath));
             UndoHistory.Record(FileUndoKind.Create, [(fullPath, "")]);
         }
+        catch (Exception ex) when (PathManager.IsRemote(baseDir) && ElevatedFileService.IsPermissionError(ex, baseDir))
+        {
+            string message = LocalizationService.Format("ElevateCreateFile", name, PathManager.GetName(baseDir));
+            return await ConfirmElevationAsync(message) && await RunElevatedTransferAsync([new(template, fullPath, false)], baseDir, true) ? fullPath : null;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ReportFileError("CreateFileFailed", ex);
@@ -3858,15 +4234,44 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         string baseDir = CurrentPath;
-        if (!ElevatedFileService.NeedsElevation(baseDir))
+        string fullPath = Path.Combine(baseDir, name);
+        if (RemoteElevatedService.Supports(baseDir))
+        {
+            try
+            {
+                await Task.Run(() => CreateEntry(fullPath, isFolder));
+                UndoHistory.Record(FileUndoKind.Create, [(fullPath, "")]);
+                Refresh();
+                return fullPath;
+            }
+            catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex, fullPath))
+            {
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ReportFileError(isFolder ? "CreateFolderFailed" : "CreateFileFailed", ex);
+                return null;
+            }
+        }
+        else if (!ElevatedFileService.NeedsElevation(baseDir))
         {
             return isFolder ? CreateFolder(name) : CreateFile(name);
         }
 
-        string fullPath = Path.Combine(baseDir, name);
         ElevatedScript script = isFolder ? new ElevatedScript().CreateFolder(fullPath) : new ElevatedScript().CreateFile(fullPath);
         string message = LocalizationService.Format(isFolder ? "ElevateCreateFolder" : "ElevateCreateFile", name, PathManager.GetName(baseDir));
         return await RunElevatedAsync(message, script) ? fullPath : null;
+    }
+
+    private void CreateEntry(string fullPath, bool isFolder)
+    {
+        if (isFolder)
+        {
+            _operationService.CreateFolder(fullPath);
+            return;
+        }
+
+        _operationService.CreateFile(fullPath);
     }
 
     public void ToggleBookmark(string path)
@@ -3982,8 +4387,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string? savedUri = FindSavedNetworkUri(dir);
-        string? password = savedUri == null ? null : GetNetworkPassword(savedUri);
+        string? password = _networkBookmarkService.FindPassword(dir);
         RemoteTerminalSession? session = RemoteTerminalCommand.BuildSession(dir, password, program => IsProgramAvailable(program, home), out string? missingProgram);
         if (session == null && missingProgram != null)
         {
