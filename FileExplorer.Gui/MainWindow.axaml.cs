@@ -208,6 +208,7 @@ public partial class MainWindow : Window
         SidebarListBox.AddHandler(PointerReleasedEvent, OnSidebarPointerReleased, Tunnel);
 
         AddHandler(DropEvent, OnAppDragDrop, Tunnel | Bubble, true);
+        AddHandler(DragEnterEvent, OnAppDragOver, Tunnel | Bubble, true);
         AddHandler(DragOverEvent, OnAppDragOver, Tunnel | Bubble, true);
         AddHandler(DragLeaveEvent, OnAppDragLeave, Tunnel | Bubble, true);
 
