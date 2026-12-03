@@ -94,6 +94,33 @@
             <Setter Property="Opacity" Value="0.35"/>
         </Style>
 
+        <Style Selector="Button.path-bar-button">
+            <Setter Property="VerticalAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter x:Name="PART_ContentPresenter"
+                                          Margin="0,3"
+                                          VerticalAlignment="Center"
+                                          Background="{TemplateBinding Background}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          RecognizesAccessKey="True"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+
+        <Style Selector="Border.place-row">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+
         <Style Selector="Border.drop-target">
             <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -1627,13 +1654,14 @@
                             BorderBrush="#383838"
                             BorderThickness="1"
                             CornerRadius="6"
-                            Padding="4,2"
+                            Padding="4,0"
                             PointerPressed="OnBreadcrumbBarPointerPressed"
                             IsVisible="{Binding !IsPathEditing}">
-                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto"
+                              Margin="0,-1">
                             <Button Grid.Column="0"
                                     x:Name="BreadcrumbScrollLeftButton"
-                                    Classes="crumb-scroll"
+                                    Classes="crumb-scroll path-bar-button"
                                     Click="OnBreadcrumbScrollLeftClick"
                                     IsVisible="False">
                                 <Image Source="{markup:Icon Key=arrow-left}"
@@ -1661,7 +1689,7 @@
                                                         Spacing="2">
                                                 <Button Tag="{Binding FullPath}"
                                                         Click="OnBreadcrumbClick"
-                                                        Classes="crumb"
+                                                        Classes="crumb path-bar-button"
                                                         Classes.current="{Binding IsCurrent}"
                                                         BorderThickness="0"
                                                         CornerRadius="4"
@@ -1683,7 +1711,7 @@
 
                             <Button Grid.Column="2"
                                     x:Name="BreadcrumbScrollRightButton"
-                                    Classes="crumb-scroll"
+                                    Classes="crumb-scroll path-bar-button"
                                     Click="OnBreadcrumbScrollRightClick"
                                     IsVisible="False">
                                 <Image Source="{markup:Icon Key=arrow-left}"
@@ -1693,6 +1721,7 @@
                             </Button>
 
                             <Button Grid.Column="3"
+                                    Classes="path-bar-button"
                                     Click="OnTogglePathEditingClick"
                                     ToolTip.Tip="{markup:Translate Key=Location}"
                                     Background="Transparent"
@@ -1960,6 +1989,8 @@
 
                                 <Border CornerRadius="6"
                                         Padding="8,5"
+                                        BorderThickness="0"
+                                        Classes="place-row"
                                         Classes.drop-target="{Binding IsDropTarget}">
                                     <Panel>
                                         <Grid ColumnDefinitions="*,Auto"
@@ -2037,10 +2068,11 @@
                                                     IsVisible="{Binding CanDismount}"
                                                     Cursor="Hand"
                                                     ToolTip.Tip="{markup:Translate Key=Dismount}">
-                                                <Image Source="{markup:Icon Key=disk}"
-                                                       Width="14"
-                                                       Height="14"
-                                                       Opacity="0.6"/>
+                                                <Image Source="{markup:Icon Key=eject}"
+                                                       Width="20"
+                                                       Height="20"
+                                                       Margin="-3"
+                                                       Opacity="0.9"/>
                                             </Button>
                                         </Grid>
                                     </Panel>
