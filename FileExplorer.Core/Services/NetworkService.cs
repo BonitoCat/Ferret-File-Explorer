@@ -202,6 +202,11 @@ public class NetworkService
         }
 
         (bool success, string mountPath, string error, bool needsCredentials) = await RunGioMountAsync(info, cancellationToken);
+        if (success && !info.Anonymous)
+        {
+            RemoteCredentialStore.Remember(info.BuildUri(), info.Password);
+        }
+
         return new(success, mountPath, error, info, displayName) { NeedsCredentials = needsCredentials };
     }
 

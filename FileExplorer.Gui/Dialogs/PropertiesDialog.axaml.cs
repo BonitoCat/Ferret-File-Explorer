@@ -879,7 +879,7 @@ public partial class PropertiesDialog : Window
             _originalName = newName;
             RenameErrorText.IsVisible = false;
         }
-        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex))
+        catch (Exception ex) when (ElevatedFileService.IsPermissionError(ex, _path))
         {
             _ = RenameElevatedAsync(target, newName);
         }
@@ -906,7 +906,7 @@ public partial class PropertiesDialog : Window
                 return;
             }
 
-            ElevatedResult result = await ElevatedFileService.RunAsync(new ElevatedScript().Rename(_path, target));
+            ElevatedResult result = await RunElevatedRenameAsync(new ElevatedScript().Rename(_path, target));
             if (result.Status == ElevatedStatus.Failed)
             {
                 ShowRenameError(LocalizationService.Format("RenameFailed", result.Error));
@@ -932,6 +932,28 @@ public partial class PropertiesDialog : Window
         {
             _isElevatedRenamePending = false;
         }
+    }
+
+    private async Task<ElevatedResult> RunElevatedRenameAsync(ElevatedScript script)
+    {
+        if (!RemoteElevatedService.Supports(_path))
+        {
+            return await ElevatedFileService.RunAsync(script);
+        }
+
+        (RemoteSession? session, string? error) = await RemoteElevationPrompt.RequestAsync(_path, new(), PromptPasswordAsync);
+        if (session == null)
+        {
+            return new(error == null ? ElevatedStatus.Cancelled : ElevatedStatus.Failed, error ?? "");
+        }
+
+        return await RemoteElevatedService.RunAsync(session, script);
+    }
+
+    private async Task<string?> PromptPasswordAsync(string prompt)
+    {
+        InputDialog dialog = new(LocalizationService.Get("AuthenticationRequired"), prompt, "", true);
+        return await dialog.ShowDialog<string?>(this);
     }
 
     private void ShowRenameError(string message)

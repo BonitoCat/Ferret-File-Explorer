@@ -70,6 +70,7 @@ public static class RemoteTerminalCommand
         }
 
         bool usePass = password != null && isProgramAvailable("sshpass");
+        string? askPass = password != null && !usePass ? SshAskPass.GetScriptPath() : null;
         List<string> command = usePass ? ["sshpass", "-e", "ssh", "-t"] : ["ssh", "-t"];
         if (port > 0)
         {
@@ -84,6 +85,17 @@ public static class RemoteTerminalCommand
         if (usePass)
         {
             session.Environment["SSHPASS"] = password!;
+            return session;
+        }
+
+        if (askPass == null)
+        {
+            return session;
+        }
+
+        foreach (KeyValuePair<string, string> variable in SshAskPass.GetEnvironment(askPass, password!))
+        {
+            session.Environment[variable.Key] = variable.Value;
         }
 
         return session;

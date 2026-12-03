@@ -1815,11 +1815,12 @@
             <!-- Left Sidebar (Places, Bookmarks, Devices, Network) with Drag & Drop Reordering -->
             <Border Grid.Column="0"
                     Background="#18181A"
-                    Padding="6,8">
+                    Padding="6,8,0,8">
                 <ListBox x:Name="SidebarListBox"
                          ItemsSource="{Binding Places}"
                          SelectionChanged="OnPlaceSelected"
                          Background="Transparent"
+                         Padding="0,0,8,0"
                          DragDrop.AllowDrop="True"
                          CornerRadius="6"
                          AutoScrollToSelectedItem="False"
@@ -1839,6 +1840,21 @@
                                     Value="Stretch"/>
                         </Style>
 
+                        <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+                            <Setter Property="Background"
+                                    Value="{DynamicResource SelectionSubtleBrush}"/>
+                        </Style>
+
+                        <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+                            <Setter Property="Background"
+                                    Value="{DynamicResource SelectionSubtleBrush}"/>
+                        </Style>
+
+                        <Style Selector="ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+                            <Setter Property="Background"
+                                    Value="{DynamicResource SelectionSubtleBrush}"/>
+                        </Style>
+
                         <Style Selector="Button.sidebar-action-btn">
                             <Setter Property="Background"
                                     Value="Transparent"/>
@@ -1846,6 +1862,8 @@
                                     Value="4"/>
                             <Setter Property="Padding"
                                     Value="6,4"/>
+                            <Setter Property="Margin"
+                                    Value="0,-3"/>
                             <Setter Property="BorderThickness"
                                     Value="0"/>
                         </Style>
@@ -1853,6 +1871,31 @@
                         <Style Selector="Button.sidebar-action-btn:pointerover">
                             <Setter Property="Background"
                                     Value="#383838"/>
+                        </Style>
+
+                        <Style Selector="StackPanel.place-label > TextBlock">
+                            <Setter Property="FontSize"
+                                    Value="13"/>
+                        </Style>
+
+                        <Style Selector="StackPanel.place-label.with-usage">
+                            <Setter Property="Margin"
+                                    Value="0,-2,0,-1"/>
+                        </Style>
+
+                        <Style Selector="StackPanel.place-label.with-usage > TextBlock">
+                            <Setter Property="FontSize"
+                                    Value="12"/>
+                        </Style>
+
+                        <Style Selector="ProgressBar.drive-usage">
+                            <Setter Property="Foreground"
+                                    Value="{DynamicResource AccentBrush}"/>
+                        </Style>
+
+                        <Style Selector="ProgressBar.drive-usage.full">
+                            <Setter Property="Foreground"
+                                    Value="#E01B24"/>
                         </Style>
                     </ListBox.Styles>
 
@@ -1966,11 +2009,26 @@
                                                        Margin="0,0,8,0"
                                                        VerticalAlignment="Center"/>
 
-                                                <TextBlock Grid.Column="1"
-                                                           Text="{Binding Name}"
-                                                           VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           FontSize="13"/>
+                                                <StackPanel Grid.Column="1"
+                                                            Classes="place-label"
+                                                            Classes.with-usage="{Binding HasUsage}"
+                                                            VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               TextTrimming="CharacterEllipsis"/>
+
+                                                    <ProgressBar Classes="drive-usage"
+                                                                 Classes.full="{Binding IsNearlyFull}"
+                                                                 IsVisible="{Binding HasUsage}"
+                                                                 Value="{Binding UsedPercent}"
+                                                                 Minimum="0"
+                                                                 Maximum="100"
+                                                                 Height="3"
+                                                                 MinHeight="3"
+                                                                 MinWidth="0"
+                                                                 CornerRadius="2"
+                                                                 Margin="0,1,0,0"
+                                                                 Background="#333333"/>
+                                                </StackPanel>
                                             </Grid>
 
                                             <Button Grid.Column="1"

@@ -17,6 +17,7 @@ public enum ElevatedStatus
     Success,
     Cancelled,
     Failed,
+    WrongPassword,
 }
 
 public sealed record ElevatedResult(ElevatedStatus Status, string Error)
@@ -96,6 +97,8 @@ public sealed class ElevatedScript
 
 public static class ElevatedFileService
 {
+    private const int OperationNotPermitted = 1;
+    private const int AccessDenied = 13;
     private const int PkexecDismissed = 126;
     private const int PkexecNotAuthorized = 127;
 
@@ -127,7 +130,23 @@ public static class ElevatedFileService
 
     public static bool IsPermissionError(Exception ex)
     {
-        return IsAvailable && ex is UnauthorizedAccessException;
+        return IsAvailable && IsPermissionDenied(ex);
+    }
+
+    public static bool IsPermissionError(Exception ex, string path)
+    {
+        return PathManager.IsRemote(path) ? RemoteElevatedService.Supports(path) && IsPermissionDenied(ex) : IsPermissionError(ex);
+    }
+
+    public static bool IsPermissionDenied(Exception ex)
+    {
+        return ex switch
+        {
+            UnauthorizedAccessException => true,
+            GioCopyException gio => gio.IsPermissionDenied,
+            IOException io => io.HResult is OperationNotPermitted or AccessDenied,
+            _ => false,
+        };
     }
 
     public static async Task<ElevatedResult> RunAsync(ElevatedScript script, CancellationToken token = default)
@@ -143,17 +162,31 @@ public static class ElevatedFileService
             return new(ElevatedStatus.Failed, "pkexec not found");
         }
 
+        return await ExecuteAsync(pkexec, script, token);
+    }
+
+    public static Task<ElevatedResult> RunUnprivilegedAsync(ElevatedScript script, CancellationToken token = default)
+    {
+        return ExecuteAsync(null, script, token);
+    }
+
+    private static async Task<ElevatedResult> ExecuteAsync(string? launcher, ElevatedScript script, CancellationToken token)
+    {
         try
         {
             ProcessStartInfo psi = new()
             {
-                FileName = pkexec,
+                FileName = launcher ?? "/bin/sh",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            psi.ArgumentList.Add("/bin/sh");
+            if (launcher != null)
+            {
+                psi.ArgumentList.Add("/bin/sh");
+            }
+
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add(script.Script);
             psi.ArgumentList.Add("ferret");
@@ -180,7 +213,7 @@ public static class ElevatedFileService
             return process.ExitCode switch
             {
                 0 => new(ElevatedStatus.Success, ""),
-                PkexecDismissed or PkexecNotAuthorized => new(ElevatedStatus.Cancelled, ""),
+                PkexecDismissed or PkexecNotAuthorized when launcher != null => new(ElevatedStatus.Cancelled, ""),
                 _ => new(ElevatedStatus.Failed, error.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? ""),
             };
         }

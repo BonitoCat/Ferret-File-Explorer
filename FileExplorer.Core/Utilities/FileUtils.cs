@@ -130,6 +130,45 @@ public static partial class FileUtils
         }
     }
 
+    public static double? GetUsedFraction(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        if (OperatingSystem.IsLinux() && Environment.Is64BitProcess)
+        {
+            if (LinuxStatVfs(path, out StatVfs stat) != 0 || stat.Blocks == 0)
+            {
+                return null;
+            }
+
+            return Math.Clamp(1.0 - (double) stat.BlocksAvailable / stat.Blocks, 0.0, 1.0);
+        }
+
+        try
+        {
+            string? root = Path.GetPathRoot(Path.GetFullPath(path));
+            if (root == null)
+            {
+                return null;
+            }
+
+            DriveInfo drive = new(root);
+            if (!drive.IsReady || drive.TotalSize <= 0)
+            {
+                return null;
+            }
+
+            return Math.Clamp(1.0 - (double) drive.AvailableFreeSpace / drive.TotalSize, 0.0, 1.0);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static bool AreOnSameFileSystem(string path, string otherPath)
     {
         if (!OperatingSystem.IsLinux())

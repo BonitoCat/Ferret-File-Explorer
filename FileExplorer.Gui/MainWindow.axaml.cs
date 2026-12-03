@@ -133,6 +133,8 @@ public partial class MainWindow : Window
         ViewModel.TransferCompleted += OnTransferCompleted;
         ViewModel.ConflictResolver = ResolveConflictAsync;
         ViewModel.ElevationConfirm = ConfirmElevationAsync;
+        ViewModel.PasswordPrompt = PromptPasswordAsync;
+        ViewModel.PermanentDeleteConfirm = ConfirmPermanentDeleteAsync;
         ViewModel.BringConfirm = ConfirmBringAsync;
         ThemeService.ColorsChanged += RefreshAllIcons;
         FileTypeIconService.Changed += RefreshAllIcons;
@@ -3129,6 +3131,18 @@ public partial class MainWindow : Window
         return await dialog.ShowDialog<bool?>(this) == true;
     }
 
+    private async Task<string?> PromptPasswordAsync(string prompt)
+    {
+        InputDialog dialog = new(LocalizationService.Get("AuthenticationRequired"), prompt, "", true);
+        return await dialog.ShowDialog<string?>(this);
+    }
+
+    private async Task<bool> ConfirmPermanentDeleteAsync(string message)
+    {
+        ConfirmDialog dialog = new(LocalizationService.Get("PermanentDeleteTitle"), message, LocalizationService.Get("Delete"), true, true);
+        return await dialog.ShowDialog<bool?>(this) == true;
+    }
+
     private async Task<bool> ConfirmBringAsync(string message)
     {
         ConfirmDialog dialog = new(
@@ -4004,6 +4018,7 @@ public partial class MainWindow : Window
     {
         if (!_isResizingCol) return;
 
+        ViewModel.SaveColumnWidths();
         _isResizingCol = false;
         _resizingCol = null;
         _resizeHeaderGrid = null;
@@ -4013,6 +4028,11 @@ public partial class MainWindow : Window
 
     private void OnColResizePointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
+        if (_isResizingCol)
+        {
+            ViewModel.SaveColumnWidths();
+        }
+
         _isResizingCol = false;
         _resizingCol = null;
         _resizeHeaderGrid = null;

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Avalonia.Media;
@@ -9,6 +10,7 @@ namespace FileExplorer.Gui.ViewModels;
 public class AddonItemViewModel : ViewModelBase
 {
     private bool _isEnabled;
+    private bool _isDragging;
 
     public string Id { get; }
     public string Name { get; }
@@ -38,6 +40,12 @@ public class AddonItemViewModel : ViewModelBase
         }
     }
 
+    public bool IsDragging
+    {
+        get => _isDragging;
+        set => SetProperty(ref _isDragging, value);
+    }
+
     public AddonItemViewModel(Addon addon)
     {
         string language = LocalizationService.Instance.LanguageCode;
@@ -64,5 +72,18 @@ public class AddonItemViewModel : ViewModelBase
         }
 
         Details = string.Join(" · ", details);
+    }
+
+    public bool Matches(string query)
+    {
+        if (query.Length == 0)
+        {
+            return true;
+        }
+
+        return Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || Description.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || Id.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || Details.Contains(query, StringComparison.OrdinalIgnoreCase);
     }
 }

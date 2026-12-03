@@ -18,6 +18,7 @@ namespace FileExplorer.Core.Services;
 
 public class FileOperationService
 {
+    private const int UnspecifiedIoError = unchecked((int) 0x80131620);
     private static readonly TimeSpan DeleteProgressInterval = TimeSpan.FromMilliseconds(50);
 
     public void Delete(IEnumerable<string> paths, bool permanent = false)
@@ -135,8 +136,20 @@ public class FileOperationService
             }
         }
 
-        Directory.Delete(path);
+        DeleteEmptyDirectory(path);
         tracker.Advance(name);
+    }
+
+    private static void DeleteEmptyDirectory(string path)
+    {
+        try
+        {
+            Directory.Delete(path);
+        }
+        catch (IOException ex) when (ex.HResult == UnspecifiedIoError && Directory.Exists(path) && (IsLink(path) || ListChildren(path).Count == 0))
+        {
+            throw new UnauthorizedAccessException(ex.Message, ex);
+        }
     }
 
     private static List<(string Path, bool IsDirectory)> ListChildren(string directory)
@@ -663,7 +676,8 @@ public class FileOperationService
         ICollection<TransferStep>? steps,
         IProgress<FileTransferProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        bool applyFolderRules = false)
+        bool applyFolderRules = false,
+        ICollection<string>? undeletedSources = null)
     {
         List<string> targets = new();
         if (string.IsNullOrEmpty(destDir) || !Directory.Exists(destDir))
@@ -824,12 +838,12 @@ public class FileOperationService
             steps?.Add(new(path, destPath, targetExisted));
             if (File.Exists(path))
             {
-                await TransferSingleFileAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, cancellationToken);
+                await TransferSingleFileAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, cancellationToken, undeletedSources);
             }
             else if (Directory.Exists(path))
             {
                 FolderRuleSet? rules = applyFolderRules ? FolderRuleSet.Create(path) : null;
-                await TransferDirectoryRecursiveAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, conflicts, cancellationToken, rules);
+                await TransferDirectoryRecursiveAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, conflicts, cancellationToken, rules, undeletedSources);
             }
         }
 
@@ -859,7 +873,8 @@ public class FileOperationService
         Func<int> getItems,
         Action<int> setItems,
         Action<string> reportProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICollection<string>? undeletedSources = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -891,6 +906,7 @@ public class FileOperationService
                 }
                 catch
                 {
+                    undeletedSources?.Add(sourceFile);
                 }
             }
 
@@ -957,6 +973,7 @@ public class FileOperationService
             }
             catch
             {
+                undeletedSources?.Add(sourceFile);
             }
         }
 
@@ -976,7 +993,8 @@ public class FileOperationService
         Action<string> reportProgress,
         ConflictState conflicts,
         CancellationToken cancellationToken,
-        FolderRuleSet? rules = null)
+        FolderRuleSet? rules = null,
+        ICollection<string>? undeletedSources = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -1011,7 +1029,7 @@ public class FileOperationService
                 reportProgress(Path.GetFileName(sourceDir));
                 return true;
             }
-            catch (IOException)
+            catch (IOException ex) when (!GioFileCopier.IsGvfsPath(sourceDir) || !ElevatedFileService.IsPermissionDenied(ex))
             {
             }
         }
@@ -1048,7 +1066,7 @@ public class FileOperationService
                 subDest = ApplyConflictAction(action, subDir, subDest);
             }
 
-            complete &= await TransferDirectoryRecursiveAsync(subDir, subDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, conflicts, cancellationToken, rules);
+            complete &= await TransferDirectoryRecursiveAsync(subDir, subDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, conflicts, cancellationToken, rules, undeletedSources);
         }
 
         foreach (string file in Directory.GetFiles(sourceDir))
@@ -1073,7 +1091,7 @@ public class FileOperationService
                 fileDest = ApplyConflictAction(action, file, fileDest);
             }
 
-            await TransferSingleFileAsync(file, fileDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, cancellationToken);
+            await TransferSingleFileAsync(file, fileDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, cancellationToken, undeletedSources);
         }
 
         if (mode == ClipboardMode.Cut && complete)
@@ -1084,6 +1102,7 @@ public class FileOperationService
             }
             catch
             {
+                undeletedSources?.Add(sourceDir);
             }
 
             FolderColorStore.Move(sourceDir, destDir);
@@ -1095,7 +1114,8 @@ public class FileOperationService
     public async Task<(List<string> Created, List<string> Errors)> CreateSymlinksAsync(
         string destinationDirectory,
         IEnumerable<string> paths,
-        Func<TransferConflict, Task<ConflictResolution>>? resolver)
+        Func<TransferConflict, Task<ConflictResolution>>? resolver,
+        ICollection<string>? deniedSources = null)
     {
         List<string> sources = paths
             .Where(p => File.Exists(p) || Directory.Exists(p))
@@ -1128,6 +1148,11 @@ public class FileOperationService
             catch (OperationCanceledException)
             {
                 break;
+            }
+            catch (Exception ex) when (deniedSources != null && ElevatedFileService.IsPermissionError(ex, linkPath))
+            {
+                deniedSources.Add(source);
+                continue;
             }
             catch (Exception ex)
             {

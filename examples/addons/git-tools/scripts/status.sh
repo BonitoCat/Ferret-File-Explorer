@@ -121,8 +121,10 @@ refresh_shown() {
 while true; do
     wait_for=()
     [ "$pending" = true ] && wait_for=(-t 0.3)
-    if ! IFS= read -r "${wait_for[@]}" line; then
-        [ $? -gt 128 ] || exit 0
+    IFS= read -r "${wait_for[@]}" line
+    read_status=$?
+    if [ $read_status -ne 0 ]; then
+        [ $read_status -gt 128 ] || exit 0
         [ "$pending" = true ] && refresh_shown
         continue
     fi

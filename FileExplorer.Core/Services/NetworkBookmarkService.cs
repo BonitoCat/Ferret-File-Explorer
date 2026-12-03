@@ -107,6 +107,52 @@ public class NetworkBookmarkService
         return true;
     }
 
+    public string? FindUri(string path)
+    {
+        return FindMatches(path).FirstOrDefault()?.OriginalString;
+    }
+
+    public string? FindPassword(string path)
+    {
+        if (!GvfsPath.TryGetMountRoot(path, out string mountRoot) || GvfsPath.ToUri(mountRoot) is not { } mountUri)
+        {
+            return null;
+        }
+
+        string? remembered = RemoteCredentialStore.Lookup(mountUri);
+        if (remembered != null)
+        {
+            return remembered;
+        }
+
+        string user = GetAccountName(new(mountUri));
+        return FindMatches(path)
+            .Where(saved => user.Length == 0 || GetAccountName(saved).Length == 0 || GetAccountName(saved) == user)
+            .OrderByDescending(saved => GetAccountName(saved) == user)
+            .Select(saved => GetPassword(saved.OriginalString))
+            .FirstOrDefault(password => !string.IsNullOrEmpty(password));
+    }
+
+    private static string GetAccountName(Uri uri)
+    {
+        return Uri.UnescapeDataString(uri.UserInfo).Split(';').Last();
+    }
+
+    private List<Uri> FindMatches(string path)
+    {
+        if (!GvfsPath.TryGetMountRoot(path, out string mountRoot) || GvfsPath.MountNameToUri(Path.GetFileName(mountRoot)) is not { } derived)
+        {
+            return new();
+        }
+
+        Uri target = new(derived);
+        return GetBookmarks()
+            .Select(bookmark => Uri.TryCreate(bookmark.Uri, UriKind.Absolute, out Uri? saved) ? saved : null)
+            .OfType<Uri>()
+            .Where(saved => string.Equals(saved.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase) && string.Equals(saved.Host, target.Host, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
     public string? GetPassword(string uri)
     {
         return _credentialService.GetCredential(GetCredentialKey(uri));

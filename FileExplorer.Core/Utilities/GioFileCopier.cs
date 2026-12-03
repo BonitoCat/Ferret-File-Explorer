@@ -4,8 +4,11 @@ namespace FileExplorer.Core.Utilities;
 
 public sealed class GioCopyException : IOException
 {
-    public GioCopyException(string message) : base(message)
+    public bool IsPermissionDenied { get; }
+
+    public GioCopyException(string message, bool isPermissionDenied = false) : base(message)
     {
+        IsPermissionDenied = isPermissionDenied;
     }
 }
 
@@ -15,6 +18,7 @@ public static class GioFileCopier
     private const int CopyOverwrite = 1;
     private const int ErrorCodeOffset = 4;
     private const int ErrorMessageOffset = 8;
+    private const int IoErrorPermissionDenied = 14;
     private const int IoErrorCancelled = 19;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -76,7 +80,7 @@ public static class GioFileCopier
                 throw new OperationCanceledException(token);
             }
 
-            throw new GioCopyException(message);
+            throw new GioCopyException(message, code == IoErrorPermissionDenied);
         }
         finally
         {
