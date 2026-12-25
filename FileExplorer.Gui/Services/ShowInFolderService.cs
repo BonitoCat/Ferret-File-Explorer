@@ -10,7 +10,8 @@ namespace FileExplorer.Gui.Services;
 /// </summary>
 public static class ShowInFolderService
 {
-    private const string SystemServicePath = "/usr/share/dbus-1/services/ferret.FileManager1.service";
+    // Outside of the D-Bus search path, otherwise Ferret could be picked even when this is turned off.
+    private const string SystemServicePath = "/usr/share/ferret/ferret.FileManager1.service";
     private const string UserServiceName = "org.freedesktop.FileManager1.service";
     private const string BackupSuffix = ".ferret-backup";
 
