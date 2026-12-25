@@ -57,6 +57,11 @@ public static class LocationResolver
             }
         }
 
+        if (location.StartsWith("webdav://", StringComparison.OrdinalIgnoreCase) || location.StartsWith("webdavs://", StringComparison.OrdinalIgnoreCase))
+        {
+            return location["web".Length..];
+        }
+
         if (KdeConnectService.IsDeviceUri(location))
         {
             return KdeConnectService.ResolveUri(location) ?? UserDirs.Home;

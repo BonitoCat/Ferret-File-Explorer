@@ -187,10 +187,10 @@ public class NetworkService
 
         if (isDav)
         {
-            (NetworkConnectionInfo resolved, string? davError) = await ResolveDavPathAsync(info, cancellationToken);
+            (NetworkConnectionInfo resolved, string? davError, bool rejected) = await ResolveDavPathAsync(info, cancellationToken);
             if (davError != null)
             {
-                return new(false, "", davError, info, displayName);
+                return new(false, "", davError, info, displayName) { NeedsCredentials = rejected };
             }
 
             info = resolved;
@@ -318,7 +318,7 @@ public class NetworkService
         };
     }
 
-    private static async Task<(NetworkConnectionInfo Info, string? Error)> ResolveDavPathAsync(NetworkConnectionInfo info, CancellationToken cancellationToken)
+    private static async Task<(NetworkConnectionInfo Info, string? Error, bool CredentialsRejected)> ResolveDavPathAsync(NetworkConnectionInfo info, CancellationToken cancellationToken)
     {
         bool hasPath = !string.IsNullOrEmpty(info.Path) && info.Path != "/";
         List<string> candidates = new();
@@ -377,17 +377,17 @@ public class NetworkService
 
             if (status == 207)
             {
-                return (info with { Path = candidate }, null);
+                return (info with { Path = candidate }, null, false);
             }
 
             if (status == 401)
             {
                 if (sendCredentials && !string.IsNullOrEmpty(info.Password))
                 {
-                    return (info, "Authentication failed: wrong username or password.");
+                    return (info, "Authentication failed: wrong username or password.", true);
                 }
 
-                return (info with { Path = candidate }, null);
+                return (info with { Path = candidate }, null, false);
             }
 
             if (status is >= 500 or 408 or 429)
@@ -398,10 +398,10 @@ public class NetworkService
 
         if (hasPath || !allDefinitive)
         {
-            return (info, null);
+            return (info, null, false);
         }
 
-        return (info, $"No WebDAV share found on {info.Host}. Enter the share path in the Folder field (e.g. /remote.php/dav/files/USERNAME/ for Nextcloud).");
+        return (info, $"No WebDAV share found on {info.Host}. Enter the share path in the Folder field (e.g. /remote.php/dav/files/USERNAME/ for Nextcloud).", false);
     }
 
     public async Task<NetworkMountResult> MountLocationAsync(NetworkConnectionInfo info, CancellationToken cancellationToken = default)
@@ -523,7 +523,7 @@ public class NetworkService
         {
             await Task.Delay(200, cancellationToken);
             afterMounts = GetGvfsMounts();
-            newMount = afterMounts.Except(beforeMounts).FirstOrDefault() ?? FindExistingMount(info);
+            newMount = FindExistingMount(info) ?? afterMounts.Except(beforeMounts).FirstOrDefault();
         }
 
         if (string.IsNullOrEmpty(newMount))
@@ -636,6 +636,9 @@ public class NetworkService
         };
 
         string host = info.Host.Trim();
+        string? parentMount = null;
+        string parentPrefix = "";
+        string davPath = Uri.UnescapeDataString(info.Path ?? "").Trim('/');
         foreach (string mount in GetGvfsMounts())
         {
             string name = System.IO.Path.GetFileName(mount);
@@ -674,10 +677,17 @@ public class NetworkService
 
             if (info.Protocol is NetworkProtocol.Dav or NetworkProtocol.Davs)
             {
-                string expected = (info.Path ?? "").Trim('/');
                 string actual = keys.GetValueOrDefault("prefix", "").Trim('/');
-                if (!string.Equals(expected, actual, StringComparison.Ordinal))
+                if (!string.Equals(davPath, actual, StringComparison.Ordinal))
                 {
+                    // gvfs mounts the topmost WebDAV collection, which can be a parent of the requested folder.
+                    bool isParent = actual.Length == 0 || davPath.StartsWith(actual + "/", StringComparison.Ordinal);
+                    if (isParent && (parentMount == null || actual.Length > parentPrefix.Length))
+                    {
+                        parentMount = mount;
+                        parentPrefix = actual;
+                    }
+
                     continue;
                 }
             }
@@ -685,7 +695,13 @@ public class NetworkService
             return mount;
         }
 
-        return null;
+        if (parentMount == null)
+        {
+            return null;
+        }
+
+        string folder = System.IO.Path.Combine(parentMount, davPath[parentPrefix.Length..].Trim('/'));
+        return Directory.Exists(folder) ? folder : parentMount;
     }
 
     public async Task<(bool Success, string MountPath, string ErrorMessage)> MountUriAsync(string uri, string? password = null, CancellationToken cancellationToken = default)
@@ -695,13 +711,19 @@ public class NetworkService
             return (false, "", "URI cannot be empty.");
         }
 
+        NetworkMountResult result = await ConnectUriAsync(uri, password, cancellationToken);
+        return (result.Success, result.MountPath, result.ErrorMessage);
+    }
+
+    public async Task<NetworkMountResult> ConnectUriAsync(string uri, string? password = null, CancellationToken cancellationToken = default)
+    {
         NetworkConnectionInfo info = ParseUri(uri);
         if (!string.IsNullOrEmpty(password))
         {
             info = info with { Password = password };
         }
 
-        return await MountAsync(info, cancellationToken);
+        return await ConnectAsync(info, cancellationToken);
     }
 
     public async Task<(bool Success, string ErrorMessage)> UnmountAsync(string pathOrUri, CancellationToken cancellationToken = default)

@@ -238,14 +238,18 @@ public partial class ConnectToServerDialog : Window
 
         if (result.Success)
         {
-            NetworkBookmark bookmark = new()
+            string uri = result.Info.BuildUri();
+            await Task.Run(() =>
             {
-                Name = result.DisplayName,
-                Uri = result.Info.BuildUri(),
-                Password = result.Info.Password
-            };
-
-            await Task.Run(() => new NetworkBookmarkService().AddBookmark(bookmark));
+                NetworkBookmarkService bookmarks = new();
+                NetworkBookmark? existing = bookmarks.GetBookmarks().Find(b => string.Equals(b.Uri, uri, StringComparison.OrdinalIgnoreCase));
+                bookmarks.AddBookmark(new()
+                {
+                    Name = existing?.Name ?? result.DisplayName,
+                    Uri = uri,
+                    Password = result.Info.Password
+                });
+            });
 
             ResultMountPath = result.MountPath;
             Close(result.MountPath);
