@@ -2715,20 +2715,28 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             Task.Run(async () =>
             {
-                (bool success, string mountPath, string error) = await _networkService.MountUriAsync(path);
-                if (success && Directory.Exists(mountPath))
+                NetworkMountResult result = await _networkService.ConnectUriAsync(path, GetNetworkPassword(path));
+                if (result.Success && Directory.Exists(result.MountPath))
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
                         LoadPlaces();
-                        NavigateTo(mountPath);
+                        NavigateTo(result.MountPath);
+                    });
+                }
+                else if (result.NeedsCredentials && NetworkLoginRequested != null)
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        StatusText = LocalizationService.Format("NetworkLoginRequired", result.DisplayName);
+                        NetworkLoginRequested.Invoke(result.Info);
                     });
                 }
                 else
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        StatusText = LocalizationService.Format("ConnectionFailedWithError", error);
+                        StatusText = LocalizationService.Format("ConnectionFailedWithError", result.ErrorMessage);
                     });
                 }
             });
