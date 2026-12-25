@@ -25,6 +25,8 @@ class Program
                 
                 Usage:
                  {Process.GetCurrentProcess().ProcessName} [OPTIONS] [PATH]
+
+                A folder is opened, a file is selected in its folder.
                 
                 Options:
                  --file-picker, --file-selection      Open as a file picker
@@ -36,6 +38,8 @@ class Program
                  --name <NAME>                        Set the initial file name (save dialog)
                  --accept-label <TEXT>                Set the confirm button text
                  --filter "<NAME>|<PATTERNS>"         Add a file filter, e.g. "Images|*.png *.jpg"
+                 --select <PATH>...                   Open the parent folder and select the items
+                 --properties <PATH>...               Like --select, and show the properties
                  -d, --detach                         Run in the background and give the terminal back
                  -h, --help                           Show help message
                 

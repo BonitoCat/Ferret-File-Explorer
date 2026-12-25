@@ -82,8 +82,7 @@ public partial class App : Application
                 return;
             }
 
-            string? initialPath = GetInitialPath(desktop.Args);
-            desktop.MainWindow = new MainWindow(initialPath);
+            desktop.MainWindow = new MainWindow(StartupLocation.Parse(desktop.Args));
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -112,39 +111,5 @@ public partial class App : Application
         textBox.ClearSelection();
         textBox.CaretIndex = start;
         e.Handled = true;
-    }
-
-    private static string? GetInitialPath(string[]? args)
-    {
-        if (args == null || args.Length == 0 || string.IsNullOrWhiteSpace(args[0]))
-        {
-            return null;
-        }
-
-        string location = LocationResolver.Resolve(args[0]);
-        if (location.Contains("://", StringComparison.Ordinal))
-        {
-            return location;
-        }
-
-        try
-        {
-            string resolved = Path.GetFullPath(location);
-
-            if (Directory.Exists(resolved))
-            {
-                return KdeConnectService.IsMountRoot(resolved) ? KdeConnectService.GetBrowsePath(resolved) : resolved;
-            }
-
-            if (File.Exists(resolved))
-            {
-                return Path.GetDirectoryName(resolved);
-            }
-        }
-        catch
-        {
-        }
-
-        return null;
     }
 }
