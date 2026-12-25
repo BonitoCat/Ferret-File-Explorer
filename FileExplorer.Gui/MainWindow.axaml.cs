@@ -53,6 +53,7 @@ public partial class MainWindow : Window
     private ListBoxItem? _hoveredGridItem;
     private PaneViewModel? _pendingSelectPane;
     private HashSet<string> _pendingSelectPaths = new();
+    private Action? _pendingSelectAction;
     private Point _fileDragStart;
     private FileItemViewModel? _draggedFile;
     private PointerPressedEventArgs? _fileDragPressEvent;
@@ -88,6 +89,31 @@ public partial class MainWindow : Window
 
     public MainWindow(string? initialPath) : this(initialPath, null)
     {
+    }
+
+    public MainWindow(StartupLocation location) : this(location.Folder, null)
+    {
+        if (location.SelectPaths.Any(p => Path.GetFileName(p).StartsWith('.')))
+        {
+            ViewModel.RevealHiddenFiles();
+        }
+
+        Opened += (_, _) =>
+        {
+            Action? showProperties = location.ShowProperties ? () => OnMenuPropertiesClick(null, new()) : null;
+            if (location.SelectPaths.Count == 0)
+            {
+                showProperties?.Invoke();
+                return;
+            }
+
+            PaneViewModel pane = ViewModel.ActivePane;
+            SelectWhenLoaded(pane, location.SelectPaths, showProperties);
+            if (!pane.IsLoading)
+            {
+                OnPaneContentLoaded(pane);
+            }
+        };
     }
 
     public MainWindow(string? initialPath, FilePickerOptions? pickerOptions)
@@ -529,6 +555,9 @@ public partial class MainWindow : Window
         SystemPickerMenuItem.IsEnabled = SystemPickerService.IsInstalled;
         SystemPickerMenuItem.IsChecked = SystemPickerService.IsEnabled;
         ToolTip.SetTip(SystemPickerMenuItem, SystemPickerService.IsInstalled ? null : LocalizationService.Get("SystemPickerNotInstalled"));
+        ShowInFolderMenuItem.IsEnabled = ShowInFolderService.IsInstalled || ShowInFolderService.IsEnabled;
+        ShowInFolderMenuItem.IsChecked = ShowInFolderService.IsEnabled;
+        ToolTip.SetTip(ShowInFolderMenuItem, LocalizationService.Get(ShowInFolderMenuItem.IsEnabled ? "ShowInFolderHint" : "ShowInFolderNotInstalled"));
         UpdateGridNameLinesMenu();
         UpdateSortMenu();
     }
@@ -608,6 +637,23 @@ public partial class MainWindow : Window
         }
 
         ViewModel.StatusText = LocalizationService.Get(enable ? "SystemPickerEnabled" : "SystemPickerDisabled");
+    }
+
+    private async void OnShowInFolderClick(object? sender, RoutedEventArgs e)
+    {
+        bool enable = !ShowInFolderService.IsEnabled;
+        try
+        {
+            ShowInFolderService.SetEnabled(enable);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ConfirmDialog error = new(LocalizationService.Get("Error"), ex.Message);
+            await error.ShowDialog(this);
+            return;
+        }
+
+        ViewModel.StatusText = LocalizationService.Get(enable ? "ShowInFolderEnabled" : "ShowInFolderDisabled");
     }
 
     private void RefreshAllIcons()
@@ -2127,8 +2173,9 @@ public partial class MainWindow : Window
         SelectWhenLoaded(ViewModel.ActivePane, path == null ? [] : [path]);
     }
 
-    private void SelectWhenLoaded(PaneViewModel? pane, IEnumerable<string> paths)
+    private void SelectWhenLoaded(PaneViewModel? pane, IEnumerable<string> paths, Action? onSelected = null)
     {
+        _pendingSelectAction = onSelected;
         _pendingSelectPaths = paths.Select(Path.GetFullPath).ToHashSet(StringComparer.Ordinal);
         _pendingSelectPane = _pendingSelectPaths.Count == 0 ? null : pane;
     }
@@ -2161,8 +2208,10 @@ public partial class MainWindow : Window
             return;
         }
 
+        Action? onSelected = _pendingSelectAction;
         _pendingSelectPaths = new();
         _pendingSelectPane = null;
+        _pendingSelectAction = null;
         if (items.Count == 0)
         {
             return;
@@ -2171,10 +2220,13 @@ public partial class MainWindow : Window
         if (items.Count == 1 && pane == ViewModel.ActivePane)
         {
             SelectTypeAheadMatch(items[0]);
-            return;
+        }
+        else
+        {
+            SelectItems(pane, items);
         }
 
-        SelectItems(pane, items);
+        onSelected?.Invoke();
     }
 
     private void SelectItems(PaneViewModel pane, List<FileItemViewModel> items)

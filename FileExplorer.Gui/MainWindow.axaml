@@ -1493,6 +1493,11 @@
                               Header="{markup:Translate Key=UseAsSystemPicker}"
                               ToggleType="CheckBox"
                               Click="OnSystemPickerClick"/>
+
+                    <MenuItem x:Name="ShowInFolderMenuItem"
+                              Header="{markup:Translate Key=UseForShowInFolder}"
+                              ToggleType="CheckBox"
+                              Click="OnShowInFolderClick"/>
                 </MenuItem>
 
                 <!-- Go Menu -->

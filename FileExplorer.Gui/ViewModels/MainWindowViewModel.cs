@@ -2923,6 +2923,15 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         UpdateActiveBreadcrumbs();
     }
 
+    // Only for this window, the saved setting stays as it is.
+    public void RevealHiddenFiles()
+    {
+        if (SetProperty(ref _showHiddenFiles, true, nameof(ShowHiddenFiles)))
+        {
+            ReloadPanes();
+        }
+    }
+
     private void ReloadPanes()
     {
         foreach (PaneViewModel pane in Panes)
