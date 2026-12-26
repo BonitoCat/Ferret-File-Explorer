@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -32,6 +33,8 @@ public static class ThumbnailService
     private const long MaxRemoteThumbnailerCopyBytes = 32L * 1024 * 1024;
     private const string AllowedUriChars = "/!$&'()*+,;=:@-._~";
     private static readonly TimeSpan ThumbnailerTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StopPollInterval = TimeSpan.FromMilliseconds(25);
 
     private static readonly ConcurrentDictionary<string, CachedThumbnail> _memoryCache = new(StringComparer.Ordinal);
     private static readonly Channel<ThumbnailRequest> _queue = Channel.CreateUnbounded<ThumbnailRequest>();
@@ -41,12 +44,17 @@ public static class ThumbnailService
             ? xdgCache
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"),
         "thumbnails");
+    private static readonly object _loadingLock = new();
+    private static readonly List<LoadingThumbnail> _loading = new();
+    private static readonly List<string> _stoppedFolders = new();
     private static readonly uint[] _crcTable = BuildCrcTable();
     private static readonly Lazy<Dictionary<string, List<string[]>>> _thumbnailers = new(LoadThumbnailers);
 
     private readonly record struct ThumbnailRequest(FileItemViewModel Item, long MTime, CancellationToken Token);
 
     private readonly record struct CachedThumbnail(long MTime, Bitmap? Bitmap);
+
+    private sealed record LoadingThumbnail(string Path, CancellationTokenSource Cts);
 
     static ThumbnailService()
     {
@@ -91,6 +99,75 @@ public static class ThumbnailService
         queue.Writer.TryWrite(new(item, mtime, token));
     }
 
+    public static async Task<bool> StopLoadingAsync(string folder)
+    {
+        bool wasLoading = false;
+        lock (_loadingLock)
+        {
+            _stoppedFolders.Add(folder);
+            foreach (LoadingThumbnail loading in _loading.Where(loading => IsInFolder(loading.Path, folder)))
+            {
+                wasLoading = true;
+                loading.Cts.Cancel();
+            }
+        }
+
+        Stopwatch waited = Stopwatch.StartNew();
+        while (IsLoading(folder) && waited.Elapsed < StopTimeout)
+        {
+            await Task.Delay(StopPollInterval);
+        }
+
+        return wasLoading;
+    }
+
+    public static void AllowLoading(string folder)
+    {
+        lock (_loadingLock)
+        {
+            _stoppedFolders.Remove(folder);
+        }
+    }
+
+    private static bool IsLoading(string folder)
+    {
+        lock (_loadingLock)
+        {
+            return _loading.Any(loading => IsInFolder(loading.Path, folder));
+        }
+    }
+
+    private static bool IsInFolder(string path, string folder)
+    {
+        return path.StartsWith(PathManager.WithTrailingSeparator(folder), StringComparison.Ordinal);
+    }
+
+    private static LoadingThumbnail? BeginLoading(string path)
+    {
+        lock (_loadingLock)
+        {
+            if (_stoppedFolders.Any(folder => IsInFolder(path, folder)))
+            {
+                return null;
+            }
+
+            LoadingThumbnail loading = new(path, new());
+            _loading.Add(loading);
+            return loading;
+        }
+    }
+
+    private static bool EndLoading(LoadingThumbnail loading)
+    {
+        lock (_loadingLock)
+        {
+            _loading.Remove(loading);
+            bool completed = !loading.Cts.IsCancellationRequested;
+            loading.Cts.Dispose();
+            return completed;
+        }
+    }
+
     private static void ProcessQueue(ChannelReader<ThumbnailRequest> reader)
     {
         while (true)
@@ -117,13 +194,25 @@ public static class ThumbnailService
                 continue;
             }
 
+            LoadingThumbnail? loading = BeginLoading(path);
+            if (loading == null)
+            {
+                continue;
+            }
+
             Bitmap? bitmap = null;
             try
             {
-                bitmap = LoadThumbnail(request.Item, request.MTime);
+                bitmap = LoadThumbnail(request.Item, request.MTime, loading.Cts.Token);
             }
             catch
             {
+            }
+
+            if (!EndLoading(loading))
+            {
+                bitmap?.Dispose();
+                continue;
             }
 
             StoreInMemory(path, request.MTime, bitmap);
@@ -152,7 +241,7 @@ public static class ThumbnailService
         _memoryCache[path] = new(mtime, bitmap);
     }
 
-    private static Bitmap? LoadThumbnail(FileItemViewModel item, long mtime)
+    private static Bitmap? LoadThumbnail(FileItemViewModel item, long mtime, CancellationToken token)
     {
         string path = item.FullPath;
         string uri = ToFileUri(path);
@@ -166,10 +255,10 @@ public static class ThumbnailService
 
         if (item.FileType != FileType.Image)
         {
-            return RunThumbnailer(path, uri, hash, mtime, item.MimeType);
+            return RunThumbnailer(path, uri, hash, mtime, item.MimeType, token);
         }
 
-        Bitmap? embedded = LoadEmbeddedJpegThumbnail(path);
+        Bitmap? embedded = LoadEmbeddedJpegThumbnail(path, token);
         if (embedded != null)
         {
             return embedded;
@@ -180,7 +269,7 @@ public static class ThumbnailService
             return null;
         }
 
-        return GenerateThumbnail(path, uri, hash, mtime);
+        return GenerateThumbnail(path, uri, hash, mtime, token);
     }
 
     private static Bitmap? LoadFromFreedesktopCache(string hash, long mtime)
@@ -211,7 +300,7 @@ public static class ThumbnailService
         return null;
     }
 
-    private static Bitmap? LoadEmbeddedJpegThumbnail(string path)
+    private static Bitmap? LoadEmbeddedJpegThumbnail(string path, CancellationToken token)
     {
         string extension = Path.GetExtension(path).ToLowerInvariant();
         if (extension is not (".jpg" or ".jpeg" or ".jpe" or ".jfif"))
@@ -221,10 +310,12 @@ public static class ThumbnailService
 
         byte[] header = new byte[JpegHeaderReadSize];
         int length;
-        using (FileStream stream = File.OpenRead(path))
+        using (StoppableFileStream stream = new(path, token))
         {
             length = stream.ReadAtLeast(header, header.Length, false);
         }
+
+        token.ThrowIfCancellationRequested();
 
         if (length < 4 || header[0] != 0xFF || header[1] != 0xD8)
         {
@@ -405,7 +496,7 @@ public static class ThumbnailService
         return new((width - contentWidth) / 2, (height - contentHeight) / 2, contentWidth, contentHeight);
     }
 
-    private static Bitmap? RunThumbnailer(string path, string uri, string hash, long mtime, string? mimeType)
+    private static Bitmap? RunThumbnailer(string path, string uri, string hash, long mtime, string? mimeType, CancellationToken token)
     {
         if (mimeType == null || !_thumbnailers.Value.TryGetValue(mimeType, out List<string[]>? candidates))
         {
@@ -416,11 +507,11 @@ public static class ThumbnailService
         string? localCopy = null;
         try
         {
-            bool created = candidates.Any(exec => TryRunThumbnailer(exec, path, uri, output));
-            if (!created && TryCopyRemoteFile(path, out localCopy))
+            bool created = candidates.Any(exec => TryRunThumbnailer(exec, path, uri, output, token));
+            if (!created && TryCopyRemoteFile(path, token, out localCopy))
             {
                 string localUri = ToFileUri(localCopy);
-                created = candidates.Any(exec => TryRunThumbnailer(exec, localCopy, localUri, output));
+                created = candidates.Any(exec => TryRunThumbnailer(exec, localCopy, localUri, output, token));
             }
 
             return created ? ScaleAndCache(output, uri, hash, mtime) : null;
@@ -439,8 +530,13 @@ public static class ThumbnailService
         }
     }
 
-    private static bool TryRunThumbnailer(string[] exec, string path, string uri, string output)
+    private static bool TryRunThumbnailer(string[] exec, string path, string uri, string output, CancellationToken token)
     {
+        if (token.IsCancellationRequested)
+        {
+            return false;
+        }
+
         ProcessStartInfo psi = new()
         {
             FileName = exec[0],
@@ -466,6 +562,7 @@ public static class ThumbnailService
 
         _ = process.StandardOutput.ReadToEndAsync();
         _ = process.StandardError.ReadToEndAsync();
+        using CancellationTokenRegistration stop = token.Register(() => TryKill(process));
         if (!process.WaitForExit(ThumbnailerTimeout))
         {
             process.Kill(true);
@@ -475,7 +572,18 @@ public static class ThumbnailService
         return process.ExitCode == 0 && File.Exists(output);
     }
 
-    private static bool TryCopyRemoteFile(string path, out string localCopy)
+    private static void TryKill(Process process)
+    {
+        try
+        {
+            process.Kill(true);
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool TryCopyRemoteFile(string path, CancellationToken token, out string localCopy)
     {
         localCopy = "";
         if (!PathManager.IsRemote(path))
@@ -491,9 +599,11 @@ public static class ThumbnailService
             }
 
             string copy = Path.Combine(Path.GetTempPath(), $"fe-thumb-src-{Environment.ProcessId}-{Guid.NewGuid():N}{Path.GetExtension(path)}");
-            File.Copy(path, copy);
             localCopy = copy;
-            return true;
+            using StoppableFileStream source = new(path, token);
+            using FileStream target = File.Create(copy);
+            source.CopyTo(target);
+            return !token.IsCancellationRequested;
         }
         catch
         {
@@ -611,7 +721,7 @@ public static class ThumbnailService
         return FinishThumbnail(thumbnail, uri, hash, mtime);
     }
 
-    private static Bitmap? GenerateThumbnail(string path, string uri, string hash, long mtime)
+    private static Bitmap? GenerateThumbnail(string path, string uri, string hash, long mtime, CancellationToken token)
     {
         string extension = Path.GetExtension(path).ToLowerInvariant();
         if (extension is ".svg" or ".svgz")
@@ -621,9 +731,15 @@ public static class ThumbnailService
         }
 
         Bitmap thumbnail;
-        using (FileStream stream = File.OpenRead(path))
+        using (StoppableFileStream stream = new(path, token))
         {
             thumbnail = DecodeThumbnail(stream);
+        }
+
+        if (token.IsCancellationRequested)
+        {
+            thumbnail.Dispose();
+            return null;
         }
 
         return FinishThumbnail(thumbnail, uri, hash, mtime);
