@@ -2808,7 +2808,23 @@ public partial class MainWindow : Window
 
     private void OnCancelOperationClick(object? sender, RoutedEventArgs e)
     {
-        ViewModel.CancelOperation();
+        if (sender is Button { DataContext: OperationProgressViewModel operation })
+        {
+            operation.Cancel();
+        }
+    }
+
+    private void OnPauseOperationClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: OperationProgressViewModel operation })
+        {
+            operation.TogglePause();
+        }
+    }
+
+    private void OnToggleOperationListClick(object? sender, RoutedEventArgs e)
+    {
+        ViewModel.ShowAllOperations = !ViewModel.ShowAllOperations;
     }
 
     private void OnOperationTabClick(object? sender, RoutedEventArgs e)

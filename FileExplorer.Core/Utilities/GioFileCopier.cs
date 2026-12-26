@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using FileExplorer.Core.Models;
 
 namespace FileExplorer.Core.Utilities;
 
@@ -20,6 +21,7 @@ public static class GioFileCopier
     private const int ErrorMessageOffset = 8;
     private const int IoErrorPermissionDenied = 14;
     private const int IoErrorCancelled = 19;
+    private static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(1);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void ProgressCallback(long currentBytes, long totalBytes, IntPtr userData);
@@ -55,7 +57,96 @@ public static class GioFileCopier
         return OperatingSystem.IsLinux() && (IsGvfsPath(sourcePath) || IsGvfsPath(destinationPath)) && GioFileLister.IsAvailable;
     }
 
-    public static void Copy(string sourcePath, string destinationPath, Action<long>? progress, CancellationToken token)
+    public static void Copy(string sourcePath, string destinationPath, Action<long>? progress, CancellationToken token, TransferPause? pause = null)
+    {
+        if (pause == null)
+        {
+            CopyOnce(sourcePath, destinationPath, progress, token);
+            return;
+        }
+
+        if (CanHoldCopy(sourcePath) && CanHoldCopy(destinationPath))
+        {
+            CopyOnce(sourcePath, destinationPath, copied =>
+            {
+                progress?.Invoke(copied);
+                try
+                {
+                    pause.Wait(token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }, token);
+            return;
+        }
+
+        bool canInterrupt = !IsWebDavPath(destinationPath);
+        pause.CurrentFileEffect = canInterrupt ? PauseEffect.RestartFile : PauseEffect.FinishFile;
+        try
+        {
+            if (canInterrupt)
+            {
+                CopyWithRestarts(sourcePath, destinationPath, progress, token, pause);
+                return;
+            }
+
+            CopyOnce(sourcePath, destinationPath, progress, token);
+        }
+        finally
+        {
+            pause.CurrentFileEffect = PauseEffect.Hold;
+        }
+    }
+
+    // gvfs does not pass cancellation on to WebDAV uploads, an interrupted one would continue in the background.
+    private static bool IsWebDavPath(string path)
+    {
+        return IsGvfsPath(path) && path.Contains("/gvfs/dav", StringComparison.Ordinal);
+    }
+
+    // Everything but SMB is copied inside the gvfs daemon or over a connection that times out when idle,
+    // so holding back the progress callback would not pause it.
+    private static bool CanHoldCopy(string path)
+    {
+        return !IsGvfsPath(path) || path.Contains("/gvfs/smb-share:", StringComparison.Ordinal);
+    }
+
+    private static void CopyWithRestarts(string sourcePath, string destinationPath, Action<long>? progress, CancellationToken token, TransferPause pause)
+    {
+        bool restarted = false;
+        while (true)
+        {
+            pause.Wait(token);
+            using CancellationTokenSource interrupt = CancellationTokenSource.CreateLinkedTokenSource(token, pause.PauseRequested);
+            try
+            {
+                CopyOnce(sourcePath, destinationPath, progress, interrupt.Token);
+                break;
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                restarted = true;
+                progress?.Invoke(0);
+                // The daemon may still be deleting the partial file.
+                token.WaitHandle.WaitOne(RestartDelay);
+            }
+        }
+
+        if (restarted && !HasSameSize(sourcePath, destinationPath))
+        {
+            throw new GioCopyException($"\"{Path.GetFileName(destinationPath)}\" was not copied completely.");
+        }
+    }
+
+    private static bool HasSameSize(string sourcePath, string destinationPath)
+    {
+        FileInfo source = new(sourcePath);
+        FileInfo destination = new(destinationPath);
+        return destination.Exists && source.Length == destination.Length;
+    }
+
+    private static void CopyOnce(string sourcePath, string destinationPath, Action<long>? progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
 
