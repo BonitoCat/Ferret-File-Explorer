@@ -104,6 +104,7 @@ public partial class PaneViewModel : ViewModelBase, IDisposable
     public string? SearchPattern => string.IsNullOrEmpty(_searchPattern) ? null : _searchPattern;
     public bool IsSubfolderSearch => _searchSubfolders && SearchPattern != null;
     public bool SearchLimitReached { get; private set; }
+    public int UnreadableFolderCount { get; private set; }
 
     public bool IsInTrash => IsOpen && _currentPath.Contains("/.local/share/Trash");
     public bool IsVirtual => NetworkBrowseService.IsBrowseLocation(_currentPath);
@@ -333,6 +334,7 @@ public partial class PaneViewModel : ViewModelBase, IDisposable
         _isSearching = false;
         _foundFolders.Clear();
         SearchLimitReached = false;
+        UnreadableFolderCount = 0;
         UpdateWatcher(path);
 
         BeforeLoad?.Invoke(this);

@@ -41,6 +41,9 @@ public partial class FileSystemService
     [LibraryImport("libgio-2.0.so.0", EntryPoint = "g_file_info_get_attribute_boolean", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int GFileInfoGetAttributeBoolean(IntPtr info, string attribute);
 
+    [LibraryImport("libglib-2.0.so.0", EntryPoint = "g_error_free")]
+    private static partial void GErrorFree(IntPtr error);
+
     [LibraryImport("libgobject-2.0.so.0", EntryPoint = "g_object_unref")]
     private static partial void GObjectUnref(IntPtr handle);
 
@@ -82,7 +85,7 @@ public partial class FileSystemService
         if (OperatingSystem.IsLinux())
         {
             bool isRemote = path.StartsWith("/run/user/", StringComparison.OrdinalIgnoreCase);
-            if (isRemote && TryEnumerateWithGio(path, nameFilter, token, dirList, fileList))
+            if (isRemote && TryEnumerateWithGio(path, nameFilter, token, dirList, fileList, out _))
             {
                 dirList.Sort((a, b) => comparer.Compare(a.FullName, b.FullName));
                 fileList.Sort((a, b) => comparer.Compare(a.FullName, b.FullName));
@@ -439,7 +442,7 @@ public partial class FileSystemService
     {
         List<FolderEntry> folders = new();
         List<FileEntry> files = new();
-        if (!TryEnumerateWithGio(path, null, token, folders, files))
+        if (!TryEnumerateWithGio(path, null, token, folders, files, out bool isComplete) || !isComplete)
         {
             token.ThrowIfCancellationRequested();
             throw new IOException($"Folder could not be read: {path}");
@@ -658,8 +661,10 @@ public partial class FileSystemService
         Func<string, bool>? nameFilter,
         CancellationToken token,
         List<FolderEntry> dirList,
-        List<FileEntry> fileList)
+        List<FileEntry> fileList,
+        out bool isComplete)
     {
+        isComplete = true;
         try
         {
             IntPtr file = GFileNewForPath(path);
@@ -673,6 +678,11 @@ public partial class FileSystemService
                 IntPtr enumerator = GFileEnumerateChildren(file, "standard::name,standard::type,standard::is-symlink,standard::size,time::modified", 0, IntPtr.Zero, out IntPtr error);
                 if (enumerator == IntPtr.Zero)
                 {
+                    if (error != IntPtr.Zero)
+                    {
+                        GErrorFree(error);
+                    }
+
                     return false;
                 }
 
@@ -684,6 +694,12 @@ public partial class FileSystemService
                         IntPtr info = GFileEnumeratorNextFile(enumerator, IntPtr.Zero, out IntPtr nextError);
                         if (info == IntPtr.Zero)
                         {
+                            if (nextError != IntPtr.Zero)
+                            {
+                                GErrorFree(nextError);
+                                isComplete = false;
+                            }
+
                             break;
                         }
 

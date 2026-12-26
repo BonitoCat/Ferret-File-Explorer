@@ -68,6 +68,7 @@ public partial class PaneViewModel
 
                 _isSearching = false;
                 SearchLimitReached = searcher.LimitReached;
+                UnreadableFolderCount = searcher.UnreadableCount;
                 IsLoading = false;
                 ContentChanged?.Invoke(this);
 

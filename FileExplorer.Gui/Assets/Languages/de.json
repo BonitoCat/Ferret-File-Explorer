@@ -150,6 +150,7 @@
   "OpenContainingFolder": "Enthaltenden Ordner öffnen",
   "StatusSearching": "{0} Treffer (Suche läuft...)",
   "StatusSearchLimit": "Nur die ersten {0} Treffer – bitte genauer suchen",
+  "StatusUnreadableFolders": " | Nicht lesbare Ordner: {0}",
   "LoadingEllipsis": "Wird geladen...",
   "StatusItems": "{0} Elemente",
   "StatusItemsLoading": "{0} Elemente (wird geladen...)",

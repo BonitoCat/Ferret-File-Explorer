@@ -150,6 +150,7 @@
   "OpenContainingFolder": "Open Containing Folder",
   "StatusSearching": "{0} matches (searching...)",
   "StatusSearchLimit": "Only the first {0} matches – try a more specific search",
+  "StatusUnreadableFolders": " | Unreadable folders: {0}",
   "LoadingEllipsis": "Loading...",
   "StatusItems": "{0} items",
   "StatusItemsLoading": "{0} items (Loading...)",

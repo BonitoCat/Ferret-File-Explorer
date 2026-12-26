@@ -20,6 +20,8 @@ public sealed partial class FolderSearcher
     private const int IdleWaitMs = 50;
     private const int DirentTypeOffset = 18;
     private const int DirentNameOffset = 19;
+    private const int ErrorNotFound = 2;
+    private const int ErrorNotAFolder = 20;
     private const byte TypeUnknown = 0;
     private const byte TypeFolder = 4;
     private const byte TypeLink = 10;
@@ -39,6 +41,7 @@ public sealed partial class FolderSearcher
     private int _waitingWorkers;
     private int _runningWorkers;
     private int _matchCount;
+    private int _unreadableCount;
     private volatile bool _limitReached;
 
     public FolderSearcher(string root, NameMatcher matcher, bool showHidden, Func<string, bool>? fileFilter = null)
@@ -51,6 +54,7 @@ public sealed partial class FolderSearcher
     }
 
     public bool LimitReached => _limitReached;
+    public int UnreadableCount => Volatile.Read(ref _unreadableCount);
 
     // Can only be enumerated once. The folder itself comes first, its subfolders follow in no particular order.
     public IEnumerable<List<IFileSystemEntry>> Search(CancellationToken token)
@@ -144,6 +148,7 @@ public sealed partial class FolderSearcher
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    Interlocked.Increment(ref _unreadableCount);
                 }
                 finally
                 {
@@ -224,12 +229,12 @@ public sealed partial class FolderSearcher
         IntPtr directory = OpenDir(folder);
         if (directory == IntPtr.Zero)
         {
-            if (Directory.Exists(folder))
+            if (Marshal.GetLastPInvokeError() is ErrorNotFound or ErrorNotAFolder)
             {
-                throw new IOException($"Folder could not be read: {folder}");
+                return;
             }
 
-            return;
+            throw new IOException($"Folder could not be read: {folder}");
         }
 
         try
@@ -241,6 +246,11 @@ public sealed partial class FolderSearcher
                 byte* entry = (byte*) ReadDir(directory);
                 if (entry == null)
                 {
+                    if (Marshal.GetLastPInvokeError() != 0)
+                    {
+                        throw new IOException($"Folder could not be read: {folder}");
+                    }
+
                     return;
                 }
 
@@ -362,10 +372,10 @@ public sealed partial class FolderSearcher
         _found.Add(entry, token);
     }
 
-    [LibraryImport("libc.so.6", EntryPoint = "opendir", StringMarshalling = StringMarshalling.Utf8)]
+    [LibraryImport("libc.so.6", EntryPoint = "opendir", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial IntPtr OpenDir(string path);
 
-    [LibraryImport("libc.so.6", EntryPoint = "readdir")]
+    [LibraryImport("libc.so.6", EntryPoint = "readdir", SetLastError = true)]
     private static partial IntPtr ReadDir(IntPtr directory);
 
     [LibraryImport("libc.so.6", EntryPoint = "closedir")]

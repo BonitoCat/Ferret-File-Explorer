@@ -4697,6 +4697,10 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         string freeSpace = GetFreeDiskSpace(pane.CurrentPath);
         string freeStr = !string.IsNullOrEmpty(freeSpace) ? LocalizationService.Format("StatusFreeSpace", freeSpace) : "";
+        if (pane.UnreadableFolderCount > 0)
+        {
+            freeStr = LocalizationService.Format("StatusUnreadableFolders", pane.UnreadableFolderCount) + freeStr;
+        }
 
         if (selection.Count > 0)
         {
