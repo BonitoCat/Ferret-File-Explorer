@@ -42,6 +42,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private string _searchQuery = "";
     private bool _searchSubfolders = GuiSettings.SearchSubfolders;
     private string? _remoteSubfolderSearchPath;
+    private bool _isNetworkPath;
     private DispatcherTimer? _searchTimer;
     private bool _showHiddenFiles = GuiSettings.ShowHiddenFiles;
     private int _gridNameLines = NormalizeGridNameLines(GuiSettings.GridNameLines);
@@ -438,7 +439,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     // Every subfolder on a network drive is a slow request, so there it has to be turned on for each folder.
     public bool SearchSubfolders
     {
-        get => PathManager.IsRemote(CurrentPath) ? _remoteSubfolderSearchPath == CurrentPath : _searchSubfolders;
+        get => _isNetworkPath ? _remoteSubfolderSearchPath == CurrentPath : _searchSubfolders;
         set
         {
             if (SearchSubfolders == value)
@@ -446,7 +447,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            if (PathManager.IsRemote(CurrentPath))
+            if (_isNetworkPath)
             {
                 _remoteSubfolderSearchPath = value ? CurrentPath : null;
             }
@@ -772,6 +773,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     private void OnActivePathChanged()
     {
+        _isNetworkPath = MountTable.IsOnNetwork(CurrentPath);
         if (_remoteSubfolderSearchPath != CurrentPath)
         {
             _remoteSubfolderSearchPath = null;

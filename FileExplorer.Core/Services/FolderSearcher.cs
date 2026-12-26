@@ -12,8 +12,7 @@ public sealed partial class FolderSearcher
 {
     public const int MaxMatches = 5000;
 
-    private const int LocalWorkerCount = 4;
-    private const int RemoteWorkerCount = 2;
+    private const int WorkerCount = 4;
     private const int BufferSize = 256;
     private const int MaxBatchSize = 1000;
     private const int FirstBatchMs = 20;
@@ -24,6 +23,7 @@ public sealed partial class FolderSearcher
     private const byte TypeUnknown = 0;
     private const byte TypeFolder = 4;
     private const byte TypeLink = 10;
+    private static readonly HashSet<string> VirtualFolders = new(StringComparer.Ordinal) { "dev", "proc", "run", "sys" };
 
     private readonly string _root;
     private readonly NameMatcher _matcher;
@@ -89,11 +89,11 @@ public sealed partial class FolderSearcher
     private void Start(CancellationToken token)
     {
         _pending.Push(_root);
-        int workers = RemoteWorkerCount;
+        int workers = WorkerCount;
         if (!_isRemote)
         {
             _skippedMounts = MountTable.GetMountsToSkip();
-            workers = MountTable.IsOnHardDisk(_root) ? 1 : Math.Min(LocalWorkerCount, Environment.ProcessorCount);
+            workers = MountTable.IsOnHardDisk(_root) ? 1 : Math.Min(WorkerCount, Environment.ProcessorCount);
         }
 
         _runningWorkers = workers;
@@ -310,7 +310,9 @@ public sealed partial class FolderSearcher
 
     private void ScanRemote(string folder, List<string> folders, Action<IFileSystemEntry> add, CancellationToken token)
     {
-        foreach (IFileSystemEntry entry in FileSystemService.ListRemoteFolder(folder, token))
+        List<IFileSystemEntry> entries = FileSystemService.ListRemoteFolder(folder, token);
+        bool isServerRoot = IsServerRoot(folder, entries);
+        foreach (IFileSystemEntry entry in entries)
         {
             token.ThrowIfCancellationRequested();
             if (_limitReached)
@@ -324,7 +326,7 @@ public sealed partial class FolderSearcher
             }
 
             bool isFolder = entry is FolderEntry;
-            if (isFolder && !entry.IsSymlink)
+            if (isFolder && !entry.IsSymlink && !(isServerRoot && VirtualFolders.Contains(entry.FullName)))
             {
                 folders.Add(entry.FullPath);
             }
@@ -334,6 +336,14 @@ public sealed partial class FolderSearcher
                 add(entry);
             }
         }
+    }
+
+    // An SSH share can start at the root of the server, with its virtual folders inside.
+    private static bool IsServerRoot(string folder, List<IFileSystemEntry> entries)
+    {
+        return Path.GetFileName(Path.GetDirectoryName(folder)) == "gvfs"
+               && entries.Any(entry => entry.FullName == "proc")
+               && entries.Any(entry => entry.FullName == "sys");
     }
 
     private bool IsAllowed(ReadOnlySpan<char> name, bool isFolder)

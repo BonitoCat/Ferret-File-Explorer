@@ -9,6 +9,10 @@ public static class MountTable
     {
         "ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "zfs", "bcachefs", "jfs", "reiserfs", "ntfs", "ntfs3", "vfat", "exfat",
     };
+    private static readonly HashSet<string> NetworkFileSystems = new(StringComparer.Ordinal)
+    {
+        "nfs", "nfs4", "cifs", "smb3", "davfs", "fuse.davfs", "fuse.sshfs", "fuse.rclone", "fuse.curlftpfs",
+    };
     private static readonly HashSet<string> SystemFolders = new(StringComparer.Ordinal)
     {
         "/boot", "/boot/efi", "/efi", "/home", "/opt", "/root", "/srv", "/usr", "/usr/local", "/var", "/var/cache", "/var/lib", "/var/log", "/var/tmp",
@@ -22,17 +26,14 @@ public static class MountTable
         return Read().Where(ShouldSkip).Select(mount => mount.Path).ToHashSet(StringComparer.Ordinal);
     }
 
+    public static bool IsOnNetwork(string path)
+    {
+        return PathManager.IsRemote(path) || (Find(path) is Mount mount && NetworkFileSystems.Contains(mount.FileSystem));
+    }
+
     public static bool IsOnHardDisk(string path)
     {
-        Mount? best = null;
-        foreach (Mount mount in Read())
-        {
-            if (IsInside(path, mount.Path) && (best == null || mount.Path.Length >= best.Value.Path.Length))
-            {
-                best = mount;
-            }
-        }
-
+        Mount? best = Find(path);
         if (best == null || !best.Value.Device.StartsWith("/dev/", StringComparison.Ordinal))
         {
             return false;
@@ -66,6 +67,20 @@ public static class MountTable
         }
 
         return !DiskFileSystems.Contains(mount.FileSystem) || !SystemFolders.Contains(mount.Path);
+    }
+
+    private static Mount? Find(string path)
+    {
+        Mount? best = null;
+        foreach (Mount mount in Read())
+        {
+            if (IsInside(path, mount.Path) && (best == null || mount.Path.Length >= best.Value.Path.Length))
+            {
+                best = mount;
+            }
+        }
+
+        return best;
     }
 
     private static bool IsInside(string path, string mountPath)
