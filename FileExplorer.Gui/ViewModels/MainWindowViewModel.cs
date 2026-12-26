@@ -1854,23 +1854,26 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     private const string UdisksMonitorScript = "udisksctl monitor & monitor=$!; read _; kill $monitor";
 
-    private static readonly TimeSpan PhonePollInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DevicePollInterval = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _phoneMonitorCts = new();
 
-    private async Task MonitorPhonesAsync(CancellationToken token)
+    private async Task MonitorDevicesAsync(CancellationToken token)
     {
         string last = GetPhoneSignature();
         while (!token.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(PhonePollInterval, token);
+                await Task.Delay(DevicePollInterval, token);
             }
             catch (OperationCanceledException)
             {
                 return;
             }
+
+            // Unmounting a share outside of Ferret sends no file system event.
+            ThumbnailService.ForgetUnmountedShares();
 
             string current = GetPhoneSignature();
             if (current == last)
@@ -1902,7 +1905,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             AddDeviceWatcher(GvfsPath.MountDirectory);
         });
 
-        _ = Task.Run(() => MonitorPhonesAsync(_phoneMonitorCts.Token));
+        _ = Task.Run(() => MonitorDevicesAsync(_phoneMonitorCts.Token));
 
         Task.Run(async () =>
         {
@@ -2797,6 +2800,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (success)
         {
+            ThumbnailService.Forget(item.Path);
             StatusText = LocalizationService.Format("DismountedNamed", item.Name);
         }
         else

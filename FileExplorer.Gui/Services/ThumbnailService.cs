@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -32,6 +33,7 @@ public static class ThumbnailService
     private const long MaxRemoteThumbnailerCopyBytes = 32L * 1024 * 1024;
     private const string AllowedUriChars = "/!$&'()*+,;=:@-._~";
     private static readonly TimeSpan ThumbnailerTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ReleaseDelay = TimeSpan.FromSeconds(1);
 
     private static readonly ConcurrentDictionary<string, CachedThumbnail> _memoryCache = new(StringComparer.Ordinal);
     private static readonly Channel<ThumbnailRequest> _queue = Channel.CreateUnbounded<ThumbnailRequest>();
@@ -43,6 +45,8 @@ public static class ThumbnailService
         "thumbnails");
     private static readonly uint[] _crcTable = BuildCrcTable();
     private static readonly Lazy<Dictionary<string, List<string[]>>> _thumbnailers = new(LoadThumbnailers);
+
+    private static int _forgetCount;
 
     private readonly record struct ThumbnailRequest(FileItemViewModel Item, long MTime, CancellationToken Token);
 
@@ -91,6 +95,44 @@ public static class ThumbnailService
         queue.Writer.TryWrite(new(item, mtime, token));
     }
 
+    public static void Forget(string folder)
+    {
+        string prefix = Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar;
+        Forget(path => path.StartsWith(prefix, StringComparison.Ordinal));
+    }
+
+    public static void ForgetUnmountedShares()
+    {
+        HashSet<string>? mounted = null;
+        Forget(path =>
+        {
+            if (!GvfsPath.TryGetMountRoot(path, out string root))
+            {
+                return false;
+            }
+
+            mounted ??= GvfsPath.GetMountRoots().ToHashSet(StringComparer.Ordinal);
+            return !mounted.Contains(root);
+        });
+    }
+
+    private static void Forget(Func<string, bool> isGone)
+    {
+        List<string> gone = _memoryCache.Keys.Where(isGone).ToList();
+        if (gone.Count == 0)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _forgetCount);
+        foreach (string path in gone)
+        {
+            _memoryCache.TryRemove(path, out _);
+        }
+
+        _ = Task.Delay(ReleaseDelay).ContinueWith(_ => MemoryTrimmer.Release());
+    }
+
     private static void ProcessQueue(ChannelReader<ThumbnailRequest> reader)
     {
         while (true)
@@ -117,6 +159,7 @@ public static class ThumbnailService
                 continue;
             }
 
+            int forgetCount = Volatile.Read(ref _forgetCount);
             Bitmap? bitmap = null;
             try
             {
@@ -126,7 +169,12 @@ public static class ThumbnailService
             {
             }
 
-            StoreInMemory(path, request.MTime, bitmap);
+            bool isGone = bitmap == null && PathManager.IsRemote(path) && !File.Exists(path);
+            if (!isGone && forgetCount == Volatile.Read(ref _forgetCount))
+            {
+                StoreInMemory(path, request.MTime, bitmap);
+            }
+
             PostThumbnail(request, bitmap);
         }
     }
