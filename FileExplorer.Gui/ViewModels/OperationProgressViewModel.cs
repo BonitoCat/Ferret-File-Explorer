@@ -129,6 +129,8 @@ public class OperationProgressViewModel : ViewModelBase
 
     public bool CanPause => _pause != null && !_isCancelling;
 
+    public bool LosesFileOnPause => CanPause && !_isPaused && _pause!.CurrentFileEffect == PauseEffect.RestartFile;
+
     public bool CanCancel => CancelAction != null && !_isCancelling;
 
     public string PercentText => IsIndeterminate || Maximum <= 0 ? "" : $"{Math.Clamp(Value / Maximum * 100, 0, 100):0}%";
@@ -149,7 +151,7 @@ public class OperationProgressViewModel : ViewModelBase
         CancelAction.Invoke();
     }
 
-    public void TogglePause()
+    public void TogglePause(bool finishCurrentFile = false)
     {
         if (!CanPause)
         {
@@ -162,16 +164,17 @@ public class OperationProgressViewModel : ViewModelBase
             return;
         }
 
+        _pause!.Pause(finishCurrentFile);
         SetPaused(true);
         Status = _status;
-        _pause!.Pause();
     }
 
     private string GetPauseStatus()
     {
         return LocalizationService.Get(_pause?.CurrentFileEffect switch
         {
-            PauseEffect.RestartFile => "PausedRestartsFile",
+            PauseEffect.RestartFile when !_pause.FinishesCurrentFile => "PausedRestartsFile",
+            PauseEffect.RestartFile => "PausesAfterFile",
             PauseEffect.FinishFile => "PausesAfterFile",
             _ => "Paused",
         });

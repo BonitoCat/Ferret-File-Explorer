@@ -52,7 +52,18 @@ public sealed class TransferPause
         set => _currentFileEffect = value;
     }
 
-    public void Pause()
+    public bool FinishesCurrentFile
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _resumed != null && !_pauseRequested.IsCancellationRequested;
+            }
+        }
+    }
+
+    public void Pause(bool finishCurrentFile = false)
     {
         CancellationTokenSource pauseRequested;
         lock (_lock)
@@ -67,7 +78,10 @@ public sealed class TransferPause
             pauseRequested = _pauseRequested;
         }
 
-        pauseRequested.Cancel();
+        if (!finishCurrentFile)
+        {
+            pauseRequested.Cancel();
+        }
     }
 
     public void Resume()
@@ -83,7 +97,10 @@ public sealed class TransferPause
 
             _resumed = null;
             _pausedTime.Stop();
-            _pauseRequested = new();
+            if (_pauseRequested.IsCancellationRequested)
+            {
+                _pauseRequested = new();
+            }
         }
 
         resumed.TrySetResult();

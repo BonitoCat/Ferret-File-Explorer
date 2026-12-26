@@ -2287,6 +2287,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         finally
         {
             progressView.CancelAction = null;
+            progressView.Pause = null;
             RemoveOperation(progressView);
             Refresh();
         }
@@ -2569,6 +2570,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         finally
         {
             progressView.CancelAction = null;
+            progressView.Pause = null;
             RemoveOperation(progressView);
         }
     }

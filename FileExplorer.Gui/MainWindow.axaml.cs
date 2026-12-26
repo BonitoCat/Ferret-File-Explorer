@@ -2814,11 +2814,23 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnPauseOperationClick(object? sender, RoutedEventArgs e)
+    private async void OnPauseOperationClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: OperationProgressViewModel operation })
+        if (sender is not Button { DataContext: OperationProgressViewModel operation })
+        {
+            return;
+        }
+
+        if (!operation.LosesFileOnPause)
         {
             operation.TogglePause();
+            return;
+        }
+
+        PauseChoice choice = await new PauseDialog(operation).ShowDialog<PauseChoice>(this);
+        if (choice != PauseChoice.KeepCopying && !operation.IsPaused)
+        {
+            operation.TogglePause(choice == PauseChoice.AfterFile);
         }
     }
 
