@@ -145,6 +145,11 @@
   "FileTypeDeb": "Debian-Paket",
 
   "SearchWatermark": "Suchen...",
+  "SearchSubfolders": "Unterordner",
+  "SearchSubfoldersTooltip": "Auch in Unterordnern suchen",
+  "OpenContainingFolder": "Enthaltenden Ordner öffnen",
+  "StatusSearching": "{0} Treffer (Suche läuft...)",
+  "StatusSearchLimit": "Nur die ersten {0} Treffer – bitte genauer suchen",
   "LoadingEllipsis": "Wird geladen...",
   "StatusItems": "{0} Elemente",
   "StatusItemsLoading": "{0} Elemente (wird geladen...)",

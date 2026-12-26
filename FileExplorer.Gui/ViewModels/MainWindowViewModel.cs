@@ -40,6 +40,9 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly string _associationsPath;
 
     private string _searchQuery = "";
+    private bool _searchSubfolders = GuiSettings.SearchSubfolders;
+    private string? _remoteSubfolderSearchPath;
+    private DispatcherTimer? _searchTimer;
     private bool _showHiddenFiles = GuiSettings.ShowHiddenFiles;
     private int _gridNameLines = NormalizeGridNameLines(GuiSettings.GridNameLines);
     private FileItemComparer _sortComparer = new(Enum.TryParse(GuiSettings.SortColumn, out SortColumn column) ? column : SortColumn.Name, GuiSettings.SortDescending);
@@ -283,6 +286,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     private static readonly TimeSpan TransferSettleTimeout = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan SearchDelay = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan StatusMessageHold = TimeSpan.FromSeconds(4);
     public IEnumerable<FileItemViewModel> AllItems => Pane1.Items.Concat(Pane2.Items).Concat(Pane3.Items);
 
@@ -296,16 +300,13 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 return;
             }
 
+            RunPendingSearch();
             _activePane.IsActive = false;
             _activePane = value;
             _activePane.IsActive = true;
             OnPropertyChanged(nameof(ActivePane));
             OnActivePathChanged();
-
-            if (!string.IsNullOrEmpty(SearchQuery))
-            {
-                value.Reload(SearchQuery);
-            }
+            SetProperty(ref _searchQuery, value.SearchPattern ?? "", nameof(SearchQuery));
         }
     }
 
@@ -429,8 +430,76 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _searchQuery, value))
             {
-                ActivePane.Reload(value);
+                ScheduleSearch();
             }
+        }
+    }
+
+    // Every subfolder on a network drive is a slow request, so there it has to be turned on for each folder.
+    public bool SearchSubfolders
+    {
+        get => PathManager.IsRemote(CurrentPath) ? _remoteSubfolderSearchPath == CurrentPath : _searchSubfolders;
+        set
+        {
+            if (SearchSubfolders == value)
+            {
+                return;
+            }
+
+            if (PathManager.IsRemote(CurrentPath))
+            {
+                _remoteSubfolderSearchPath = value ? CurrentPath : null;
+            }
+            else
+            {
+                _searchSubfolders = value;
+                GuiSettings.SearchSubfolders = value;
+            }
+
+            OnPropertyChanged(nameof(SearchSubfolders));
+            if (!string.IsNullOrEmpty(SearchQuery))
+            {
+                RunSearch();
+            }
+        }
+    }
+
+    public bool CanSearchSubfolders => !ActivePane.IsVirtual;
+
+    private void ScheduleSearch()
+    {
+        if (string.IsNullOrEmpty(SearchQuery))
+        {
+            RunSearch();
+            return;
+        }
+
+        ActivePane.StopSearch();
+        _searchTimer ??= new(SearchDelay, DispatcherPriority.Normal, (_, _) => RunSearch());
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private void RunSearch()
+    {
+        _searchTimer?.Stop();
+        ActivePane.Reload(SearchQuery, SearchSubfolders);
+    }
+
+    public void RunPendingSearch()
+    {
+        if (_searchTimer?.IsEnabled == true)
+        {
+            RunSearch();
+        }
+    }
+
+    private void ClearSearchAfterNavigation()
+    {
+        if (ActivePane.SearchPattern == null && !string.IsNullOrEmpty(SearchQuery))
+        {
+            _searchTimer?.Stop();
+            SetProperty(ref _searchQuery, "", nameof(SearchQuery));
         }
     }
 
@@ -443,7 +512,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 GuiSettings.ShowHiddenFiles = value;
                 Logger.LogI($"Toggled hidden files: {value}");
-                ReloadPanes();
+                ReloadPanes(true);
             }
         }
     }
@@ -559,7 +628,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             }
 
             _pickerFilterPatterns = value == null ? new() : value.Patterns.Select(GlobToRegex).ToList();
-            ReloadPanes();
+            ReloadPanes(true);
         }
     }
 
@@ -664,6 +733,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         switch (e.PropertyName)
         {
             case nameof(PaneViewModel.CurrentPath):
+                ClearSearchAfterNavigation();
                 OnActivePathChanged();
                 break;
 
@@ -702,8 +772,15 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     private void OnActivePathChanged()
     {
+        if (_remoteSubfolderSearchPath != CurrentPath)
+        {
+            _remoteSubfolderSearchPath = null;
+        }
+
         UpdateActiveBreadcrumbs();
         OnPropertyChanged(nameof(CurrentPath));
+        OnPropertyChanged(nameof(SearchSubfolders));
+        OnPropertyChanged(nameof(CanSearchSubfolders));
         OnPropertyChanged(nameof(CanGoBack));
         OnPropertyChanged(nameof(CanGoForward));
         OnPropertyChanged(nameof(CanGoUp));
@@ -722,7 +799,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (((PickerMode is PickerMode.File or PickerMode.Save) && !selected.IsDirectory) || (PickerMode == PickerMode.Folder && selected.IsDirectory))
         {
-            PickerSelectedName = selected.Name;
+            PickerSelectedName = ActivePane.IsSubfolderSearch ? Path.GetRelativePath(CurrentPath, selected.FullPath) : selected.Name;
         }
     }
 
@@ -2921,12 +2998,12 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         ActivePane.GoUp();
     }
 
-    public void Refresh()
+    public void Refresh(bool restartSearch = false)
     {
         Logger.LogI("Refreshed directory");
         InvalidateFreeSpace();
 
-        ReloadPanes();
+        ReloadPanes(restartSearch);
         LoadPlaces();
         UpdateActiveBreadcrumbs();
     }
@@ -2936,15 +3013,16 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     {
         if (SetProperty(ref _showHiddenFiles, true, nameof(ShowHiddenFiles)))
         {
-            ReloadPanes();
+            ReloadPanes(true);
         }
     }
 
-    private void ReloadPanes()
+    private void ReloadPanes(bool restartSearch)
     {
+        RunPendingSearch();
         foreach (PaneViewModel pane in Panes)
         {
-            pane.Refresh(pane == ActivePane ? SearchQuery : null);
+            pane.Refresh(restartSearch);
         }
     }
 
@@ -4591,6 +4669,12 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         PaneViewModel pane = ActivePane;
+        if (pane.IsLoading && pane.IsSubfolderSearch)
+        {
+            StatusText = LocalizationService.Format("StatusSearching", pane.Items.Count);
+            return;
+        }
+
         if (pane.IsLoading)
         {
             StatusText = pane.Items.Count > 0 ? LocalizationService.Format("StatusItemsLoading", pane.Items.Count) : LocalizationService.Get("LoadingEllipsis");
@@ -4618,6 +4702,10 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 ? LocalizationService.Format("StatusItemsSelectedSize", pane.Items.Count, selection.Count, FileUtils.FormatSize(selectedBytes))
                 : LocalizationService.Format("StatusItemsSelected", pane.Items.Count, selection.Count);
             StatusText = selected + freeStr;
+        }
+        else if (pane.SearchLimitReached)
+        {
+            StatusText = LocalizationService.Format("StatusSearchLimit", FolderSearcher.MaxMatches);
         }
         else
         {
