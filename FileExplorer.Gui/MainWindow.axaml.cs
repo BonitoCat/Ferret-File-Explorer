@@ -1468,17 +1468,29 @@ public partial class MainWindow : Window
         }
 
         MainWindowViewModel vm = ViewModel;
-        string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
-        if (string.IsNullOrEmpty(password) && !NetworkService.ParseUri(uri).Anonymous)
+        if (!vm.TryBeginConnecting(uri))
         {
-            password = await PromptNetworkPasswordAsync(uri, item.Name);
-            if (password == null)
-            {
-                return;
-            }
+            return;
         }
 
-        await MountAndOpenAsync(uri, password, null);
+        try
+        {
+            string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
+            if (string.IsNullOrEmpty(password) && !NetworkService.ParseUri(uri).Anonymous)
+            {
+                password = await PromptNetworkPasswordAsync(uri, item.Name);
+                if (password == null)
+                {
+                    return;
+                }
+            }
+
+            await MountAndOpenAsync(uri, password, null);
+        }
+        finally
+        {
+            vm.EndConnecting(uri);
+        }
     }
 
     private async Task ConnectToRemotePathAsync(string path, string name)
@@ -1491,25 +1503,37 @@ public partial class MainWindow : Window
             return;
         }
 
-        string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
-        if (await MountAndOpenAsync(uri, password, path, !string.IsNullOrEmpty(password)))
+        if (!vm.TryBeginConnecting(uri))
         {
             return;
         }
 
-        if (!string.IsNullOrEmpty(password))
+        try
         {
-            return;
-        }
+            string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
+            if (await MountAndOpenAsync(uri, password, path, !string.IsNullOrEmpty(password)))
+            {
+                return;
+            }
 
-        password = await PromptNetworkPasswordAsync(uri, name);
-        if (password == null)
+            if (!string.IsNullOrEmpty(password))
+            {
+                return;
+            }
+
+            password = await PromptNetworkPasswordAsync(uri, name);
+            if (password == null)
+            {
+                ViewModel.StatusText = "";
+                return;
+            }
+
+            await MountAndOpenAsync(uri, password, path);
+        }
+        finally
         {
-            ViewModel.StatusText = "";
-            return;
+            vm.EndConnecting(uri);
         }
-
-        await MountAndOpenAsync(uri, password, path);
     }
 
     private async Task<string?> PromptNetworkPasswordAsync(string uri, string name)
