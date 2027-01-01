@@ -47,10 +47,10 @@ public static class GuiSettings
         set => SetBool("show_hidden_files", value);
     }
 
-    public static bool OperationsExpanded
+    public static bool SearchSubfolders
     {
-        get => GetBool("operations_expanded", false);
-        set => SetBool("operations_expanded", value);
+        get => GetBool("search_subfolders", true);
+        set => SetBool("search_subfolders", value);
     }
 
     public static string? ColumnWidths

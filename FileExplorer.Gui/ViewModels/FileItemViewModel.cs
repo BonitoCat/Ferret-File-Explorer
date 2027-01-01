@@ -5,6 +5,7 @@ using System.Threading;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using FileExplorer.Core.Entries;
 using FileExplorer.Core.Interfaces;
 using FileExplorer.Core.Utilities;
@@ -24,6 +25,7 @@ public class FileItemViewModel : ViewModelBase, INamedItem
     private static readonly IBrush GridNameBrush = Brushes.White;
 
     private bool? _isArchive;
+    private CancellationToken? _pendingThumbnail;
 
     public required IFileSystemEntry Entry { get; init; }
     public required string Name { get; init; }
@@ -45,6 +47,7 @@ public class FileItemViewModel : ViewModelBase, INamedItem
     {
         get
         {
+            RequestPendingThumbnail();
             IImage? icon = _decoration?.Icon ?? _icon ?? Thumbnail ?? IconService.GetForEntry(IsDirectory, FileType, FullPath);
             return DisplayOpacity < 1 ? IconService.GetRasterized(icon) : icon;
         }
@@ -58,7 +61,13 @@ public class FileItemViewModel : ViewModelBase, INamedItem
     public string OwnerString => Metadata?.Owner ?? "";
     public string GroupString => Metadata?.Group ?? "";
     public string MimeTypeString => IsDirectory ? "inode/directory" : MimeType ?? "";
-    public string LocationString => Path.GetDirectoryName(FullPath) ?? "";
+
+    // While searching subfolders the location is relative, and empty for matches in the searched folder itself.
+    public string LocationString => SearchRoot == null ? FolderPath : IsInSubfolder ? Path.GetRelativePath(SearchRoot, FolderPath) : "";
+
+    public string? SearchRoot { get; set; }
+    public bool IsInSubfolder => SearchRoot != null && FolderPath != SearchRoot;
+    private string FolderPath => Path.GetDirectoryName(FullPath) ?? "";
 
     private FileMetadata? Metadata => LoadsMetadata && !IsBrokenLink ? _metadata ??= FileMetadata.Read(FullPath) : null;
 
@@ -100,7 +109,7 @@ public class FileItemViewModel : ViewModelBase, INamedItem
             OnPropertyChanged(nameof(DecorationBackground));
             OnPropertyChanged(nameof(IconBackground));
             OnPropertyChanged(nameof(NameBackground));
-            OnPropertyChanged(nameof(DecorationTooltip));
+            OnPropertyChanged(nameof(Tooltip));
             OnPropertyChanged(nameof(HasBadge));
             OnPropertyChanged(nameof(HasBadgeDot));
             OnPropertyChanged(nameof(BadgeIcon));
@@ -118,7 +127,20 @@ public class FileItemViewModel : ViewModelBase, INamedItem
     public IBrush? DecorationBackground => _decoration?.Background;
     public IBrush? IconBackground => _decoration?.IconBackground;
     public IBrush? NameBackground => _decoration?.NameBackground;
-    public string? DecorationTooltip => _decoration?.Tooltip;
+    public string? Tooltip
+    {
+        get
+        {
+            string? tooltip = _decoration?.Tooltip;
+            if (SearchRoot == null)
+            {
+                return tooltip;
+            }
+
+            return tooltip == null ? FolderPath : $"{FolderPath}\n{tooltip}";
+        }
+    }
+
     public bool HasBadge => _decoration?.HasBadge == true;
     public bool HasBadgeDot => _decoration?.BadgeIcon != null || _decoration?.BadgeBackground != null;
     public IImage? BadgeIcon => _decoration?.BadgeIcon;
@@ -172,7 +194,7 @@ public class FileItemViewModel : ViewModelBase, INamedItem
         return FromEntry(entry, CancellationToken.None);
     }
 
-    public static FileItemViewModel FromEntry(IFileSystemEntry entry, CancellationToken token)
+    public static FileItemViewModel FromEntry(IFileSystemEntry entry, CancellationToken token, bool delayThumbnail = false)
     {
         bool isDir = entry is FolderEntry;
         bool isBrokenLink = entry is FolderEntry { IsBrokenLink: true } or FileEntry { IsBrokenLink: true };
@@ -227,10 +249,29 @@ public class FileItemViewModel : ViewModelBase, INamedItem
 
         if (!isDir && !isBrokenLink && entry is FileEntry && (fileType == FileType.Image || ThumbnailService.CanThumbnail(item.MimeType)))
         {
-            ThumbnailService.Request(item, entry.LastWriteTime, token);
+            if (delayThumbnail)
+            {
+                item._pendingThumbnail = token;
+            }
+            else
+            {
+                ThumbnailService.Request(item, entry.LastWriteTime, token);
+            }
         }
 
         return item;
+    }
+
+    // Thumbnails of thousands of matches would fill the memory, so they are only loaded for items on screen.
+    private void RequestPendingThumbnail()
+    {
+        if (_pendingThumbnail is not CancellationToken token)
+        {
+            return;
+        }
+
+        _pendingThumbnail = null;
+        Dispatcher.UIThread.Post(() => ThumbnailService.Request(this, Entry.LastWriteTime, token), DispatcherPriority.Background);
     }
 
     private static string FormatFileSize(long bytes)

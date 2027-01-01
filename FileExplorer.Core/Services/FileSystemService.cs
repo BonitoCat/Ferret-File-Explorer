@@ -38,32 +38,40 @@ public partial class FileSystemService
     [LibraryImport("libgio-2.0.so.0", EntryPoint = "g_file_info_get_attribute_uint64", StringMarshalling = StringMarshalling.Utf8)]
     private static partial ulong GFileInfoGetAttributeUInt64(IntPtr info, string attribute);
 
+    [LibraryImport("libgio-2.0.so.0", EntryPoint = "g_file_info_get_attribute_boolean", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int GFileInfoGetAttributeBoolean(IntPtr info, string attribute);
+
+    [LibraryImport("libglib-2.0.so.0", EntryPoint = "g_error_free")]
+    private static partial void GErrorFree(IntPtr error);
+
     [LibraryImport("libgobject-2.0.so.0", EntryPoint = "g_object_unref")]
     private static partial void GObjectUnref(IntPtr handle);
 
     public IEnumerable<IFileSystemEntry> EnumerateFolderEntries(string path, string? searchPattern = null, CancellationToken token = default)
     {
-        Regex? searchRegex = null;
-        if (!string.IsNullOrEmpty(searchPattern))
+        return EnumerateFolderEntries(path, CreateNameFilter(searchPattern), token);
+    }
+
+    private static Func<string, bool>? CreateNameFilter(string? searchPattern)
+    {
+        if (string.IsNullOrEmpty(searchPattern))
         {
-            try
-            {
-                searchRegex = new(searchPattern, RegexOptions.IgnoreCase);
-            }
-            catch
-            {
-                try
-                {
-                    string wildcardRegex = "^" + Regex.Escape(searchPattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
-                    searchRegex = new(wildcardRegex, RegexOptions.IgnoreCase);
-                }
-                catch
-                {
-                    searchRegex = null;
-                }
-            }
+            return null;
         }
-        
+
+        try
+        {
+            return new Regex(searchPattern, RegexOptions.IgnoreCase).IsMatch;
+        }
+        catch
+        {
+            string wildcardRegex = "^" + Regex.Escape(searchPattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+            return new Regex(wildcardRegex, RegexOptions.IgnoreCase).IsMatch;
+        }
+    }
+
+    public IEnumerable<IFileSystemEntry> EnumerateFolderEntries(string path, Func<string, bool>? nameFilter, CancellationToken token)
+    {
         path = Path.GetFullPath(path);
         if (!Directory.Exists(path))
         {
@@ -77,7 +85,7 @@ public partial class FileSystemService
         if (OperatingSystem.IsLinux())
         {
             bool isRemote = path.StartsWith("/run/user/", StringComparison.OrdinalIgnoreCase);
-            if (isRemote && TryEnumerateWithGio(path, searchPattern, searchRegex, token, dirList, fileList))
+            if (isRemote && TryEnumerateWithGio(path, nameFilter, token, dirList, fileList, out _))
             {
                 dirList.Sort((a, b) => comparer.Compare(a.FullName, b.FullName));
                 fileList.Sort((a, b) => comparer.Compare(a.FullName, b.FullName));
@@ -118,19 +126,9 @@ public partial class FileSystemService
                             continue;
                         }
 
-                        if (!string.IsNullOrEmpty(searchPattern))
+                        if (nameFilter != null && !nameFilter(name))
                         {
-                            if (searchRegex != null)
-                            {
-                                if (!searchRegex.IsMatch(name))
-                                {
-                                    continue;
-                                }
-                            }
-                            else if (!name.Contains(searchPattern, StringComparison.OrdinalIgnoreCase))
-                            {
-                                continue;
-                            }
+                            continue;
                         }
 
                         byte dType = Marshal.ReadByte(entryPtr, 18);
@@ -150,116 +148,13 @@ public partial class FileSystemService
                             }
                         }
 
-                        bool isBrokenLink = isSymlink && !isDir && IsBrokenLink(fullPath);
-                        if (isBrokenLink)
+                        IFileSystemEntry entry = CreateEntry(fullPath, name, isDir, isSymlink, isRemote);
+                        if (entry is FolderEntry folder)
                         {
-                            isDir = IsLikelyFolderLink(fullPath);
-                        }
-
-                        if (isDir)
-                        {
-                            DateTime creationTime = default;
-                            DateTime lastAccessTime = default;
-                            DateTime lastWriteTime = default;
-                            FileAttributes attributes = default;
-                            UnixFileMode? unixMode = null;
-
-                            if (!isRemote && !isBrokenLink)
-                            {
-                                try
-                                {
-                                    DirectoryInfo dirInfo = new(fullPath);
-                                    attributes = dirInfo.Attributes;
-                                    creationTime = dirInfo.CreationTime;
-                                    lastAccessTime = dirInfo.LastAccessTime;
-                                    lastWriteTime = dirInfo.LastWriteTime;
-                                    unixMode = dirInfo.UnixFileMode;
-                                }
-                                catch
-                                {
-                                }
-                            }
-
-                            FolderEntry folder = new()
-                            {
-                                FullName = name,
-                                FullPath = fullPath,
-                                IsHidden = (attributes & FileAttributes.Hidden) != 0 || name.StartsWith('.'),
-                                IsEncrypted = (attributes & FileAttributes.Encrypted) != 0,
-                                IsCompressed = (attributes & FileAttributes.Compressed) != 0,
-                                IsReadOnly = (attributes & FileAttributes.ReadOnly) != 0,
-                                IsSystem = (attributes & FileAttributes.System) != 0,
-                                IsSymlink = isSymlink,
-                                IsBrokenLink = isBrokenLink,
-                                CreationTime = creationTime,
-                                LastAccessTime = lastAccessTime,
-                                LastWriteTime = lastWriteTime,
-                                UnixMode = unixMode,
-                            };
                             dirList.Add(folder);
                         }
-                        else
+                        else if (entry is FileEntry file)
                         {
-                            long fileSize = 0;
-                            DateTime creationTime = default;
-                            DateTime lastAccessTime = default;
-                            DateTime lastWriteTime = default;
-                            FileAttributes attributes = default;
-                            UnixFileMode? unixMode = null;
-                            bool isExecutable = false;
-
-                            if (!isRemote && !isBrokenLink)
-                            {
-                                try
-                                {
-                                    FileInfo fileInfo = new(fullPath);
-                                    fileSize = fileInfo.Length;
-                                    attributes = fileInfo.Attributes;
-                                    creationTime = fileInfo.CreationTime;
-                                    lastAccessTime = fileInfo.LastAccessTime;
-                                    lastWriteTime = fileInfo.LastWriteTime;
-                                    unixMode = fileInfo.UnixFileMode;
-                                    if (unixMode.HasValue)
-                                    {
-                                        isExecutable = (unixMode.Value & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
-                                    }
-                                }
-                                catch
-                                {
-                                }
-                            }
-                            else if (!isBrokenLink)
-                            {
-                                try
-                                {
-                                    fileSize = new FileInfo(fullPath).Length;
-                                }
-                                catch
-                                {
-                                }
-                            }
-
-                            FileEntry file = new()
-                            {
-                                Name = Path.GetFileNameWithoutExtension(fullPath),
-                                Extension = Path.GetExtension(fullPath),
-                                FullName = name,
-                                FullPath = fullPath,
-                                FileSize = fileSize,
-                                IsExecutable = isExecutable,
-                                IsHidden = (attributes & FileAttributes.Hidden) != 0 || name.StartsWith('.'),
-                                IsEncrypted = (attributes & FileAttributes.Encrypted) != 0,
-                                IsCompressed = (attributes & FileAttributes.Compressed) != 0,
-                                IsReadOnly = false,
-                                IsSystem = (attributes & FileAttributes.System) != 0,
-                                IsSymlink = isSymlink,
-                                IsBrokenLink = isBrokenLink,
-                                CreationTime = creationTime,
-                                LastAccessTime = lastAccessTime,
-                                LastWriteTime = lastWriteTime,
-                                UnixMode = unixMode,
-                            };
-                            PopulateFileMetadataFast(file);
                             fileList.Add(file);
                         }
                     }
@@ -304,19 +199,9 @@ public partial class FileSystemService
                 try
                 {
                     string name = info.Name;
-                    if (!string.IsNullOrEmpty(searchPattern))
+                    if (nameFilter != null && !nameFilter(name))
                     {
-                        if (searchRegex != null)
-                        {
-                            if (!searchRegex.IsMatch(name))
-                            {
-                                continue;
-                            }
-                        }
-                        else if (!name.Contains(searchPattern, StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
+                        continue;
                     }
 
                     FileAttributes attributes = default;
@@ -443,6 +328,127 @@ public partial class FileSystemService
             token.ThrowIfCancellationRequested();
             yield return file;
         }
+    }
+
+    internal static IFileSystemEntry CreateEntry(string fullPath, string name, bool isDir, bool isSymlink, bool isRemote)
+    {
+        bool isBrokenLink = isSymlink && !isDir && IsBrokenLink(fullPath);
+        if (isBrokenLink)
+        {
+            isDir = IsLikelyFolderLink(fullPath);
+        }
+
+        DateTime creationTime = default;
+        DateTime lastAccessTime = default;
+        DateTime lastWriteTime = default;
+        FileAttributes attributes = default;
+        UnixFileMode? unixMode = null;
+
+        if (isDir)
+        {
+            if (!isRemote && !isBrokenLink)
+            {
+                try
+                {
+                    DirectoryInfo dirInfo = new(fullPath);
+                    attributes = dirInfo.Attributes;
+                    creationTime = dirInfo.CreationTime;
+                    lastAccessTime = dirInfo.LastAccessTime;
+                    lastWriteTime = dirInfo.LastWriteTime;
+                    unixMode = dirInfo.UnixFileMode;
+                }
+                catch
+                {
+                }
+            }
+
+            return new FolderEntry
+            {
+                FullName = name,
+                FullPath = fullPath,
+                IsHidden = (attributes & FileAttributes.Hidden) != 0 || name.StartsWith('.'),
+                IsEncrypted = (attributes & FileAttributes.Encrypted) != 0,
+                IsCompressed = (attributes & FileAttributes.Compressed) != 0,
+                IsReadOnly = (attributes & FileAttributes.ReadOnly) != 0,
+                IsSystem = (attributes & FileAttributes.System) != 0,
+                IsSymlink = isSymlink,
+                IsBrokenLink = isBrokenLink,
+                CreationTime = creationTime,
+                LastAccessTime = lastAccessTime,
+                LastWriteTime = lastWriteTime,
+                UnixMode = unixMode,
+            };
+        }
+
+        long fileSize = 0;
+        bool isExecutable = false;
+
+        if (!isRemote && !isBrokenLink)
+        {
+            try
+            {
+                FileInfo fileInfo = new(fullPath);
+                fileSize = fileInfo.Length;
+                attributes = fileInfo.Attributes;
+                creationTime = fileInfo.CreationTime;
+                lastAccessTime = fileInfo.LastAccessTime;
+                lastWriteTime = fileInfo.LastWriteTime;
+                unixMode = fileInfo.UnixFileMode;
+                if (unixMode.HasValue)
+                {
+                    isExecutable = (unixMode.Value & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+                }
+            }
+            catch
+            {
+            }
+        }
+        else if (!isBrokenLink)
+        {
+            try
+            {
+                fileSize = new FileInfo(fullPath).Length;
+            }
+            catch
+            {
+            }
+        }
+
+        FileEntry file = new()
+        {
+            Name = Path.GetFileNameWithoutExtension(fullPath),
+            Extension = Path.GetExtension(fullPath),
+            FullName = name,
+            FullPath = fullPath,
+            FileSize = fileSize,
+            IsExecutable = isExecutable,
+            IsHidden = (attributes & FileAttributes.Hidden) != 0 || name.StartsWith('.'),
+            IsEncrypted = (attributes & FileAttributes.Encrypted) != 0,
+            IsCompressed = (attributes & FileAttributes.Compressed) != 0,
+            IsReadOnly = false,
+            IsSystem = (attributes & FileAttributes.System) != 0,
+            IsSymlink = isSymlink,
+            IsBrokenLink = isBrokenLink,
+            CreationTime = creationTime,
+            LastAccessTime = lastAccessTime,
+            LastWriteTime = lastWriteTime,
+            UnixMode = unixMode,
+        };
+        PopulateFileMetadataFast(file);
+        return file;
+    }
+
+    internal static List<IFileSystemEntry> ListRemoteFolder(string path, CancellationToken token)
+    {
+        List<FolderEntry> folders = new();
+        List<FileEntry> files = new();
+        if (!TryEnumerateWithGio(path, null, token, folders, files, out bool isComplete) || !isComplete)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new IOException($"Folder could not be read: {path}");
+        }
+
+        return [.. folders, .. files];
     }
 
     private static void UpdateAttributes(IFileSystemEntry entry)
@@ -652,12 +658,13 @@ public partial class FileSystemService
 
     private static bool TryEnumerateWithGio(
         string path,
-        string? searchPattern,
-        Regex? searchRegex,
+        Func<string, bool>? nameFilter,
         CancellationToken token,
         List<FolderEntry> dirList,
-        List<FileEntry> fileList)
+        List<FileEntry> fileList,
+        out bool isComplete)
     {
+        isComplete = true;
         try
         {
             IntPtr file = GFileNewForPath(path);
@@ -668,9 +675,14 @@ public partial class FileSystemService
 
             try
             {
-                IntPtr enumerator = GFileEnumerateChildren(file, "standard::name,standard::type,standard::size,time::modified", 0, IntPtr.Zero, out IntPtr error);
+                IntPtr enumerator = GFileEnumerateChildren(file, "standard::name,standard::type,standard::is-symlink,standard::size,time::modified", 0, IntPtr.Zero, out IntPtr error);
                 if (enumerator == IntPtr.Zero)
                 {
+                    if (error != IntPtr.Zero)
+                    {
+                        GErrorFree(error);
+                    }
+
                     return false;
                 }
 
@@ -682,6 +694,12 @@ public partial class FileSystemService
                         IntPtr info = GFileEnumeratorNextFile(enumerator, IntPtr.Zero, out IntPtr nextError);
                         if (info == IntPtr.Zero)
                         {
+                            if (nextError != IntPtr.Zero)
+                            {
+                                GErrorFree(nextError);
+                                isComplete = false;
+                            }
+
                             break;
                         }
 
@@ -694,24 +712,15 @@ public partial class FileSystemService
                                 continue;
                             }
 
-                            if (!string.IsNullOrEmpty(searchPattern))
+                            if (nameFilter != null && !nameFilter(name))
                             {
-                                if (searchRegex != null)
-                                {
-                                    if (!searchRegex.IsMatch(name))
-                                    {
-                                        continue;
-                                    }
-                                }
-                                else if (!name.Contains(searchPattern, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    continue;
-                                }
+                                continue;
                             }
 
                             int fileType = GFileInfoGetFileType(info);
                             string fullPath = Path.Combine(path, name);
                             bool isHidden = name.StartsWith('.');
+                            bool isSymlink = GFileInfoGetAttributeBoolean(info, "standard::is-symlink") != 0;
 
                             ulong mtimeSec = GFileInfoGetAttributeUInt64(info, "time::modified");
                             DateTime lastWriteTime = mtimeSec > 0 ? DateTimeOffset.FromUnixTimeSeconds((long) mtimeSec).LocalDateTime : default;
@@ -723,6 +732,7 @@ public partial class FileSystemService
                                     FullName = name,
                                     FullPath = fullPath,
                                     IsHidden = isHidden,
+                                    IsSymlink = isSymlink,
                                     LastWriteTime = lastWriteTime,
                                 };
                                 dirList.Add(folder);
@@ -738,6 +748,7 @@ public partial class FileSystemService
                                     FullPath = fullPath,
                                     FileSize = size,
                                     IsHidden = isHidden,
+                                    IsSymlink = isSymlink,
                                     LastWriteTime = lastWriteTime,
                                 };
                                 PopulateFileMetadataFast(fileEntry);

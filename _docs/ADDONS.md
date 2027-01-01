@@ -141,7 +141,7 @@ after: open-terminal
 Built-in entry names:
 
 ```
-new  open  open-with  open-as-root  open-terminal  copy-path  cut  copy  paste
+new  open  open-containing-folder  open-with  open-as-root  open-terminal  copy-path  cut  copy  paste
 paste-link  duplicate  rename  compress  extract-here  trash  delete-permanent  bookmark
 folder-color  share  properties
 ```
@@ -264,7 +264,7 @@ Built-in commands:
 | `select <pattern>` / `sel`     | Select matching items, e.g. `select *.jpg *.png`. Text without `*` or `?` matches anywhere in the name. No pattern selects everything |
 | `new <name>` / `mkdir <name>`  | Create a folder and select it (no name opens the dialog)        |
 | `touch <name>` / `newfile <name>` | Create a file and select it (no name opens the dialog)       |
-| `find <text>` / `search <text>` | Search the current folder (no text focuses the search box)     |
+| `find <text>` / `search <text>` | Search the current folder, with **Subfolders** turned on also everything below it (no text focuses the search box) |
 | `hidden`                       | Show or hide hidden files                                       |
 | `split` / `dual`               | Toggle the second pane                                          |
 | `grid` / `list`                | Switch the view                                                 |

@@ -17,7 +17,7 @@ using FileExplorer.Gui.Services;
 
 namespace FileExplorer.Gui.ViewModels;
 
-public class PaneViewModel : ViewModelBase, IDisposable
+public partial class PaneViewModel : ViewModelBase, IDisposable
 {
     private readonly FileSystemService _fileService;
     private readonly NetworkBrowseService _networkBrowser = new();
@@ -27,6 +27,9 @@ public class PaneViewModel : ViewModelBase, IDisposable
     private NavigationState? _navigation;
     private string _currentPath = "";
     private string? _searchPattern;
+    private bool _searchSubfolders;
+    private bool _isSearching;
+    private bool _isInFoundOrder;
     private FileItemViewModel? _selectedItem;
     private bool _isActive;
     private bool _isLoading;
@@ -38,6 +41,8 @@ public class PaneViewModel : ViewModelBase, IDisposable
     private DispatcherTimer? _debounceTimer;
     private int _silentRefreshScheduled;
     private long _lastSilentRefreshAt;
+
+    private readonly HashSet<string> _foundFolders = new(StringComparer.Ordinal);
 
     public event Action<PaneViewModel>? BeforeLoad;
     public event Action<PaneViewModel>? ContentChanged;
@@ -96,6 +101,11 @@ public class PaneViewModel : ViewModelBase, IDisposable
 
     public bool ShowLoadingBar => IsLoading || IsExternalLoading;
 
+    public string? SearchPattern => string.IsNullOrEmpty(_searchPattern) ? null : _searchPattern;
+    public bool IsSubfolderSearch => _searchSubfolders && SearchPattern != null;
+    public bool SearchLimitReached { get; private set; }
+    public int UnreadableFolderCount { get; private set; }
+
     public bool IsInTrash => IsOpen && _currentPath.Contains("/.local/share/Trash");
     public bool IsVirtual => NetworkBrowseService.IsBrowseLocation(_currentPath);
     public bool CanGoBack => _navigation?.CanGoBack ?? false;
@@ -127,6 +137,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
     public bool IsFileSelected => IsItemSelected && !IsFolderSelected;
     public bool IsEmptySpaceSelected => !IsItemSelected;
     public bool CanBookmarkSelection => IsFolderSelected || IsEmptySpaceSelected;
+    public bool CanOpenContainingFolder => IsItemSelected && IsSubfolderSearch;
     public bool CanCopyPath => true;
     public bool CanCreateNew => IsEmptySpaceSelected || IsFolderSelected;
     public bool CanColorSelection => IsFolderSelected;
@@ -139,6 +150,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsFileSelected));
         OnPropertyChanged(nameof(IsEmptySpaceSelected));
         OnPropertyChanged(nameof(CanBookmarkSelection));
+        OnPropertyChanged(nameof(CanOpenContainingFolder));
         OnPropertyChanged(nameof(CanCopyPath));
         OnPropertyChanged(nameof(CanCreateNew));
         OnPropertyChanged(nameof(CanColorSelection));
@@ -151,6 +163,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsOpen));
         OnPropertyChanged(nameof(IsInTrash));
         OnPropertyChanged(nameof(IsVirtual));
+        OnPropertyChanged(nameof(IsSubfolderSearch));
         OnPropertyChanged(nameof(CanGoBack));
         OnPropertyChanged(nameof(CanGoForward));
         OnPropertyChanged(nameof(CanGoUp));
@@ -241,18 +254,21 @@ public class PaneViewModel : ViewModelBase, IDisposable
         NavigateTo(parent);
     }
 
-    public void Reload(string? searchPattern = null)
+    public void Reload(string? searchPattern = null, bool searchSubfolders = false)
     {
-        Load(_currentPath, searchPattern);
+        if (searchSubfolders && TryNarrowSearch(searchPattern))
+        {
+            return;
+        }
+
+        Load(_currentPath, searchPattern, searchSubfolders);
     }
 
-    public void Refresh(string? searchPattern = null)
+    public void Refresh(bool restartSearch = false)
     {
-        string? normalized = string.IsNullOrEmpty(searchPattern) ? null : searchPattern;
-        string? current = string.IsNullOrEmpty(_searchPattern) ? null : _searchPattern;
-        if (IsLoading || normalized != current || Items.Count == 0 || IsVirtual)
+        if (IsSubfolderSearch ? restartSearch : IsLoading || Items.Count == 0 || IsVirtual)
         {
-            Load(_currentPath, searchPattern);
+            Load(_currentPath, _searchPattern, _searchSubfolders);
             return;
         }
 
@@ -288,6 +304,8 @@ public class PaneViewModel : ViewModelBase, IDisposable
         _navigation = null;
         _currentPath = "";
         _searchPattern = null;
+        _searchSubfolders = false;
+        _isSearching = false;
         BreadcrumbTrail = null;
 
         BeforeLoad?.Invoke(this);
@@ -297,7 +315,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
         NotifyPathProperties();
     }
 
-    public void Load(string path, string? searchPattern = null)
+    public void Load(string path, string? searchPattern = null, bool searchSubfolders = false)
     {
         if (string.IsNullOrEmpty(path) || !IsNavigable(path))
         {
@@ -312,6 +330,11 @@ public class PaneViewModel : ViewModelBase, IDisposable
 
         _currentPath = path;
         _searchPattern = searchPattern;
+        _searchSubfolders = searchSubfolders && !NetworkBrowseService.IsBrowseLocation(path);
+        _isSearching = false;
+        _foundFolders.Clear();
+        SearchLimitReached = false;
+        UnreadableFolderCount = 0;
         UpdateWatcher(path);
 
         BeforeLoad?.Invoke(this);
@@ -326,8 +349,15 @@ public class PaneViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        if (IsSubfolderSearch)
+        {
+            SearchSubfolders(cts);
+            return;
+        }
+
         bool showHidden = _showHiddenFiles();
         Func<string, bool>? fileFilter = FileFilter;
+        Func<string, bool>? nameFilter = CreateNameFilter();
         Task.Run(() =>
         {
             if (token.IsCancellationRequested)
@@ -352,7 +382,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
 
             try
             {
-                foreach (IFileSystemEntry entry in _fileService.EnumerateFolderEntries(path, searchPattern, token))
+                foreach (IFileSystemEntry entry in _fileService.EnumerateFolderEntries(path, nameFilter, token))
                 {
                     if (token.IsCancellationRequested)
                     {
@@ -419,6 +449,17 @@ public class PaneViewModel : ViewModelBase, IDisposable
                 }, DispatcherPriority.Background);
             }
         }, token);
+    }
+
+    private Func<string, bool>? CreateNameFilter()
+    {
+        if (SearchPattern == null)
+        {
+            return null;
+        }
+
+        NameMatcher matcher = NameMatcher.Create(SearchPattern);
+        return name => matcher.IsMatch(name);
     }
 
     private void LoadNetworkLocation(string path, string? searchPattern, CancellationTokenSource cts)
@@ -528,8 +569,12 @@ public class PaneViewModel : ViewModelBase, IDisposable
 
     private int FindInsertIndex(FileItemViewModel item, FileItemComparer comparer)
     {
+        return FindInsertIndex(item, comparer, Items.Count);
+    }
+
+    private int FindInsertIndex(FileItemViewModel item, FileItemComparer comparer, int high)
+    {
         int low = 0;
-        int high = Items.Count;
         while (low < high)
         {
             int mid = (low + high) / 2;
@@ -549,6 +594,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
     public void ApplySort(FileItemComparer comparer)
     {
         SortComparer = comparer;
+        _isInFoundOrder = false;
         if (Items.Count < 2 || IsVirtual)
         {
             return;
@@ -573,8 +619,15 @@ public class PaneViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        if (IsSubfolderSearch)
+        {
+            RefreshFound();
+            return;
+        }
+
         string path = _currentPath;
-        string? search = string.IsNullOrEmpty(_searchPattern) ? null : _searchPattern;
+        string? search = SearchPattern;
+        Func<string, bool>? nameFilter = CreateNameFilter();
         bool showHidden = _showHiddenFiles();
         Func<string, bool>? fileFilter = FileFilter;
 
@@ -599,7 +652,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
             List<FileItemViewModel> allItems = new();
             try
             {
-                foreach (IFileSystemEntry entry in _fileService.EnumerateFolderEntries(path, search, CancellationToken.None))
+                foreach (IFileSystemEntry entry in _fileService.EnumerateFolderEntries(path, nameFilter, CancellationToken.None))
                 {
                     if (!showHidden && entry.IsHidden)
                     {
@@ -629,7 +682,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
 
             Dispatcher.UIThread.Post(() =>
             {
-                if (_currentPath != path)
+                if (_currentPath != path || SearchPattern != search || IsSubfolderSearch)
                 {
                     return;
                 }
@@ -640,24 +693,27 @@ public class PaneViewModel : ViewModelBase, IDisposable
                 }
 
                 SyncFolderItems(Items, sortedItems);
-
-                HashSet<FileItemViewModel> remaining = new(Items);
-                for (int i = SelectedItems.Count - 1; i >= 0; i--)
-                {
-                    if (!remaining.Contains(SelectedItems[i]))
-                    {
-                        SelectedItems.RemoveAt(i);
-                    }
-                }
-
-                if (SelectedItem != null && !remaining.Contains(SelectedItem))
-                {
-                    SelectedItem = null;
-                }
-
+                DeselectMissingItems();
                 ContentChanged?.Invoke(this);
             });
         });
+    }
+
+    private void DeselectMissingItems()
+    {
+        HashSet<FileItemViewModel> remaining = new(Items);
+        for (int i = SelectedItems.Count - 1; i >= 0; i--)
+        {
+            if (!remaining.Contains(SelectedItems[i]))
+            {
+                SelectedItems.RemoveAt(i);
+            }
+        }
+
+        if (SelectedItem != null && !remaining.Contains(SelectedItem))
+        {
+            SelectedItem = null;
+        }
     }
 
     private static void SyncFolderItems(ObservableCollection<FileItemViewModel> currentItems, List<FileItemViewModel> freshItems)
@@ -794,7 +850,9 @@ public class PaneViewModel : ViewModelBase, IDisposable
 
     private void RemoveDeletedItem(FileSystemEventArgs e)
     {
-        FileItemViewModel? item = Items.FirstOrDefault(i => string.Equals(i.FullPath, e.FullPath, StringComparison.OrdinalIgnoreCase) || string.Equals(i.Name, e.Name, StringComparison.OrdinalIgnoreCase));
+        FileItemViewModel? item = IsSubfolderSearch
+            ? Items.FirstOrDefault(i => i.FullPath == e.FullPath)
+            : Items.FirstOrDefault(i => string.Equals(i.FullPath, e.FullPath, StringComparison.OrdinalIgnoreCase) || string.Equals(i.Name, e.Name, StringComparison.OrdinalIgnoreCase));
         if (item == null)
         {
             return;
@@ -848,6 +906,7 @@ public class PaneViewModel : ViewModelBase, IDisposable
         _watcher?.Dispose();
         _watcher = null;
         _debounceTimer?.Stop();
+        _loadCts?.Cancel();
         _loadCts?.Dispose();
     }
 }
