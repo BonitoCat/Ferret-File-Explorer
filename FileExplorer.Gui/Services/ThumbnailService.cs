@@ -50,6 +50,8 @@ public static class ThumbnailService
     private static readonly uint[] _crcTable = BuildCrcTable();
     private static readonly Lazy<Dictionary<string, List<string[]>>> _thumbnailers = new(LoadThumbnailers);
 
+    private static int _forgetCount;
+
     private readonly record struct ThumbnailRequest(FileItemViewModel Item, long MTime, CancellationToken Token);
 
     private readonly record struct CachedThumbnail(long MTime, Bitmap? Bitmap);

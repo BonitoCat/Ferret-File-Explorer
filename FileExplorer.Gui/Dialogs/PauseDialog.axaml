@@ -1,0 +1,60 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:markup="using:FileExplorer.Gui.Markup"
+        x:Class="FileExplorer.Gui.Dialogs.PauseDialog"
+        Title="{markup:Translate Key=PauseTransferTitle}"
+        Width="600"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="#242426"
+        Foreground="#E0E0E0">
+
+    <Grid RowDefinitions="Auto,Auto"
+          Margin="20">
+
+        <Grid Grid.Row="0"
+              ColumnDefinitions="Auto,*"
+              ColumnSpacing="14">
+
+            <Image Grid.Column="0"
+                   Source="{markup:Icon Key=warning}"
+                   Width="32"
+                   Height="32"
+                   VerticalAlignment="Center"/>
+
+            <TextBlock Grid.Column="1"
+                       Text="{markup:Translate Key=PauseTransferMessage}"
+                       FontSize="13"
+                       TextWrapping="Wrap"
+                       VerticalAlignment="Center"/>
+        </Grid>
+
+        <StackPanel Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="8"
+                    Margin="0,20,0,0">
+
+            <Button x:Name="KeepCopyingButton"
+                    Content="{markup:Translate Key=KeepTransferring}"
+                    Click="OnKeepCopyingClick"
+                    Background="#333333"
+                    HorizontalContentAlignment="Center"
+                    IsCancel="True"/>
+
+            <Button x:Name="PauseNowButton"
+                    Content="{markup:Translate Key=PauseNow}"
+                    Click="OnPauseNowClick"
+                    Background="#333333"
+                    HorizontalContentAlignment="Center"/>
+
+            <Button x:Name="AfterFileButton"
+                    Content="{markup:Translate Key=PauseAfterFile}"
+                    Click="OnAfterFileClick"
+                    Background="{DynamicResource AccentBrush}"
+                    Foreground="White"
+                    HorizontalContentAlignment="Center"/>
+        </StackPanel>
+    </Grid>
+</Window>

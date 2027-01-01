@@ -497,7 +497,7 @@ public partial class MainWindow : Window
 
     private void OnRefreshClick(object? sender, RoutedEventArgs e)
     {
-        ViewModel.Refresh();
+        ViewModel.Refresh(true);
         FocusActiveListBox();
     }
 
@@ -851,6 +851,11 @@ public partial class MainWindow : Window
     {
     }
 
+    private void OnSearchSubfoldersClick(object? sender, RoutedEventArgs e)
+    {
+        SearchTextBox.Focus();
+    }
+
     private void OnSearchKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
@@ -864,6 +869,7 @@ public partial class MainWindow : Window
 
         if (e.Key == Key.Enter)
         {
+            ViewModel.RunPendingSearch();
             TopLevel.GetTopLevel(this)?.FocusManager?.Focus(null);
             FocusActiveListBox();
             e.Handled = true;
@@ -895,7 +901,7 @@ public partial class MainWindow : Window
         
         if (SearchTextBox != null && SearchTextBox.IsFocused)
         {
-            bool isInsideSearch = FindVisualParent<TextBox>(hit) == SearchTextBox;
+            bool isInsideSearch = SearchPanel.IsVisualAncestorOf(hit);
             if (!isInsideSearch)
             {
                 GetTopLevel(this)?.FocusManager?.Focus(null);
@@ -1468,17 +1474,29 @@ public partial class MainWindow : Window
         }
 
         MainWindowViewModel vm = ViewModel;
-        string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
-        if (string.IsNullOrEmpty(password) && !NetworkService.ParseUri(uri).Anonymous)
+        if (!vm.TryBeginConnecting(uri))
         {
-            password = await PromptNetworkPasswordAsync(uri, item.Name);
-            if (password == null)
-            {
-                return;
-            }
+            return;
         }
 
-        await MountAndOpenAsync(uri, password, null);
+        try
+        {
+            string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
+            if (string.IsNullOrEmpty(password) && !NetworkService.ParseUri(uri).Anonymous)
+            {
+                password = await PromptNetworkPasswordAsync(uri, item.Name);
+                if (password == null)
+                {
+                    return;
+                }
+            }
+
+            await MountAndOpenAsync(uri, password, null);
+        }
+        finally
+        {
+            vm.EndConnecting(uri);
+        }
     }
 
     private async Task ConnectToRemotePathAsync(string path, string name)
@@ -1491,25 +1509,37 @@ public partial class MainWindow : Window
             return;
         }
 
-        string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
-        if (await MountAndOpenAsync(uri, password, path, !string.IsNullOrEmpty(password)))
+        if (!vm.TryBeginConnecting(uri))
         {
             return;
         }
 
-        if (!string.IsNullOrEmpty(password))
+        try
         {
-            return;
-        }
+            string? password = await Task.Run(() => vm.GetNetworkPassword(uri));
+            if (await MountAndOpenAsync(uri, password, path, !string.IsNullOrEmpty(password)))
+            {
+                return;
+            }
 
-        password = await PromptNetworkPasswordAsync(uri, name);
-        if (password == null)
+            if (!string.IsNullOrEmpty(password))
+            {
+                return;
+            }
+
+            password = await PromptNetworkPasswordAsync(uri, name);
+            if (password == null)
+            {
+                ViewModel.StatusText = "";
+                return;
+            }
+
+            await MountAndOpenAsync(uri, password, path);
+        }
+        finally
         {
-            ViewModel.StatusText = "";
-            return;
+            vm.EndConnecting(uri);
         }
-
-        await MountAndOpenAsync(uri, password, path);
     }
 
     private async Task<string?> PromptNetworkPasswordAsync(string uri, string name)
@@ -2808,7 +2838,35 @@ public partial class MainWindow : Window
 
     private void OnCancelOperationClick(object? sender, RoutedEventArgs e)
     {
-        ViewModel.CancelOperation();
+        if (sender is Button { DataContext: OperationProgressViewModel operation })
+        {
+            operation.Cancel();
+        }
+    }
+
+    private async void OnPauseOperationClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: OperationProgressViewModel operation })
+        {
+            return;
+        }
+
+        if (!operation.LosesFileOnPause)
+        {
+            operation.TogglePause();
+            return;
+        }
+
+        PauseChoice choice = await new PauseDialog(operation).ShowDialog<PauseChoice>(this);
+        if (choice != PauseChoice.KeepCopying && !operation.IsPaused)
+        {
+            operation.TogglePause(choice == PauseChoice.AfterFile);
+        }
+    }
+
+    private void OnToggleOperationListClick(object? sender, RoutedEventArgs e)
+    {
+        ViewModel.ShowAllOperations = !ViewModel.ShowAllOperations;
     }
 
     private void OnOperationTabClick(object? sender, RoutedEventArgs e)
@@ -3741,6 +3799,18 @@ public partial class MainWindow : Window
         ViewModel.OpenEntry(activeSelected);
     }
 
+    private void OnMenuOpenContainingFolderClick(object? sender, RoutedEventArgs e)
+    {
+        FileItemViewModel? item = ViewModel.ActivePane.SelectedItem;
+        if (item == null)
+        {
+            return;
+        }
+
+        SelectWhenLoaded(item.FullPath);
+        ViewModel.NavigateTo(PathManager.GetParent(item.FullPath));
+    }
+
     private async void OnMenuOpenWithClick(object? sender, RoutedEventArgs e)
     {
         FileItemViewModel? activeSelected = ViewModel.ActivePane.SelectedItem;
@@ -4052,7 +4122,7 @@ public partial class MainWindow : Window
         double containerWidth = _resizeHeaderGrid?.Bounds.Width ?? double.MaxValue;
 
         ListColumn? column = ViewModel.Columns.Find(_resizingCol);
-        double others = ViewModel.Columns.All.Where(c => c.IsVisible && c != column).Sum(c => c.Width) + (column == null ? 0 : ViewModel.ColNameWidth);
+        double others = ViewModel.Columns.All.Where(c => IsColumnShown(c) && c != column).Sum(c => c.Width) + (column == null ? 0 : ViewModel.ColNameWidth);
         double minWidth = column?.MinWidth ?? 100;
         double width = Math.Clamp(_initColWidth + delta, minWidth, Math.Max(minWidth, containerWidth - others - 40));
         if (column == null)
@@ -4065,6 +4135,11 @@ public partial class MainWindow : Window
         }
 
         e.Handled = true;
+    }
+
+    private bool IsColumnShown(ListColumn column)
+    {
+        return column.IsVisible || (column == ViewModel.Columns.Location && ViewModel.ActivePane.IsSubfolderSearch);
     }
 
     private void OnColResizePointerReleased(object? sender, PointerReleasedEventArgs e)
