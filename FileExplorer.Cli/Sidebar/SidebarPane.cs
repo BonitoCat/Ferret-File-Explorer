@@ -210,6 +210,24 @@ public sealed class SidebarPane
         }
     }
 
+    public void MoveToSection(int direction)
+    {
+        lock (Menu.Lock)
+        {
+            List<int> starts = Enumerable.Range(1, Math.Max(Menu.Items.Count - 1, 0))
+                .Where(i => Menu.Items[i - 1].Value!.IsHeader && !Menu.Items[i].Value!.IsHeader)
+                .ToList();
+            int target = starts.FindLastIndex(i => i <= Menu.SelectedIndex) + direction;
+            if (target < 0 || target >= starts.Count)
+            {
+                return;
+            }
+
+            Menu.SelectedIndex = starts[target];
+            EnsureVisible(starts[target]);
+        }
+    }
+
     public void SelectEdge(bool first)
     {
         lock (Menu.Lock)
@@ -259,6 +277,12 @@ public sealed class SidebarPane
                 MoveSelectedPlace(direction);
             }
 
+            return false;
+        }
+
+        if (ctrl && (key == Key.ArrowUp || key == Key.ArrowDown))
+        {
+            MoveToSection(key == Key.ArrowUp ? -1 : 1);
             return false;
         }
 
