@@ -677,7 +677,8 @@ public class FileOperationService
         IProgress<FileTransferProgress>? progress = null,
         CancellationToken cancellationToken = default,
         bool applyFolderRules = false,
-        ICollection<string>? undeletedSources = null)
+        ICollection<string>? undeletedSources = null,
+        TransferPause? pause = null)
     {
         List<string> targets = new();
         if (string.IsNullOrEmpty(destDir) || !Directory.Exists(destDir))
@@ -750,8 +751,9 @@ public class FileOperationService
 
         void ReportProgress(string currentItemName)
         {
-            double elapsed = stopwatch.Elapsed.TotalSeconds;
+            double elapsed = (stopwatch.Elapsed - (pause?.PausedTime ?? TimeSpan.Zero)).TotalSeconds;
             double timeDelta = elapsed - lastReportTime;
+            lastReportBytes = pause?.IsPaused == true ? transferredBytes : Math.Min(lastReportBytes, transferredBytes);
             if (timeDelta >= 0.5)
             {
                 double currentSpeed = (transferredBytes - lastReportBytes) / timeDelta;
@@ -838,12 +840,12 @@ public class FileOperationService
             steps?.Add(new(path, destPath, targetExisted));
             if (File.Exists(path))
             {
-                await TransferSingleFileAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, cancellationToken, undeletedSources);
+                await TransferSingleFileAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, cancellationToken, undeletedSources, pause);
             }
             else if (Directory.Exists(path))
             {
                 FolderRuleSet? rules = applyFolderRules ? FolderRuleSet.Create(path) : null;
-                await TransferDirectoryRecursiveAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, conflicts, cancellationToken, rules, undeletedSources);
+                await TransferDirectoryRecursiveAsync(path, destPath, mode, buffer, () => transferredBytes, v => transferredBytes = v, () => transferredItems, v => transferredItems = v, ReportProgress, conflicts, cancellationToken, rules, undeletedSources, pause);
             }
         }
 
@@ -874,9 +876,14 @@ public class FileOperationService
         Action<int> setItems,
         Action<string> reportProgress,
         CancellationToken cancellationToken,
-        ICollection<string>? undeletedSources = null)
+        ICollection<string>? undeletedSources = null,
+        TransferPause? pause = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (pause != null)
+        {
+            await pause.WaitAsync(cancellationToken);
+        }
 
         long fileSize = 0;
         try
@@ -895,7 +902,7 @@ public class FileOperationService
             {
                 setBytes(startBytes + copied);
                 reportProgress(Path.GetFileName(sourceFile));
-            }, cancellationToken), cancellationToken);
+            }, cancellationToken, pause), cancellationToken);
 
             setBytes(startBytes + fileSize);
             if (mode == ClipboardMode.Cut)
@@ -919,11 +926,13 @@ public class FileOperationService
         {
             try
             {
-                File.Move(sourceFile, destFile);
-                setBytes(getBytes() + fileSize);
-                setItems(getItems() + 1);
-                reportProgress(Path.GetFileName(sourceFile));
-                return;
+                if (FileRenamer.TryMoveWithinDisk(sourceFile, destFile))
+                {
+                    setBytes(getBytes() + fileSize);
+                    setItems(getItems() + 1);
+                    reportProgress(Path.GetFileName(sourceFile));
+                    return;
+                }
             }
             catch (IOException)
             {
@@ -947,6 +956,10 @@ public class FileOperationService
                 await destStream.WriteAsync(buffer, 0, bytesRead, cancellationToken);
                 setBytes(getBytes() + bytesRead);
                 reportProgress(Path.GetFileName(sourceFile));
+                if (pause != null)
+                {
+                    await pause.WaitAsync(cancellationToken);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -967,6 +980,7 @@ public class FileOperationService
 
         if (mode == ClipboardMode.Cut)
         {
+            FileRenamer.CopyAttributes(sourceFile, destFile);
             try
             {
                 File.Delete(sourceFile);
@@ -994,9 +1008,14 @@ public class FileOperationService
         ConflictState conflicts,
         CancellationToken cancellationToken,
         FolderRuleSet? rules = null,
-        ICollection<string>? undeletedSources = null)
+        ICollection<string>? undeletedSources = null,
+        TransferPause? pause = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (pause != null)
+        {
+            await pause.WaitAsync(cancellationToken);
+        }
 
         if (mode == ClipboardMode.Cut && rules == null && !PathExists(destDir))
         {
@@ -1066,7 +1085,7 @@ public class FileOperationService
                 subDest = ApplyConflictAction(action, subDir, subDest);
             }
 
-            complete &= await TransferDirectoryRecursiveAsync(subDir, subDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, conflicts, cancellationToken, rules, undeletedSources);
+            complete &= await TransferDirectoryRecursiveAsync(subDir, subDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, conflicts, cancellationToken, rules, undeletedSources, pause);
         }
 
         foreach (string file in Directory.GetFiles(sourceDir))
@@ -1091,7 +1110,7 @@ public class FileOperationService
                 fileDest = ApplyConflictAction(action, file, fileDest);
             }
 
-            await TransferSingleFileAsync(file, fileDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, cancellationToken, undeletedSources);
+            await TransferSingleFileAsync(file, fileDest, mode, buffer, getBytes, setBytes, getItems, setItems, reportProgress, cancellationToken, undeletedSources, pause);
         }
 
         if (mode == ClipboardMode.Cut && complete)

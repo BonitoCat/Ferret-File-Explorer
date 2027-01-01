@@ -165,6 +165,22 @@
             <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
         </Style>
 
+        <Style Selector="Button.operation-action">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="#44444A"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,6"/>
+        </Style>
+
+        <Style Selector="ProgressBar.operation-progress">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+        </Style>
+
+        <Style Selector="ProgressBar.operation-progress.paused">
+            <Setter Property="Foreground" Value="#77777E"/>
+        </Style>
+
         <Style Selector="Button.addon-errors">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Padding" Value="6,2"/>
@@ -1286,6 +1302,128 @@
                 </Grid>
             </Border>
         </DataTemplate>
+
+        <DataTemplate x:Key="OperationTemplate"
+                      x:DataType="vm:OperationProgressViewModel">
+            <Grid ColumnDefinitions="Auto,*,Auto"
+                  RowDefinitions="Auto,Auto,Auto">
+
+                <!-- Icon -->
+                <Panel Grid.Row="0"
+                       Grid.RowSpan="3"
+                       Grid.Column="0"
+                       Width="36"
+                       Height="36"
+                       Margin="0,0,14,0"
+                       VerticalAlignment="Center">
+                    <Image Source="{Binding Icon}"
+                           Width="26"
+                           Height="26"/>
+                </Panel>
+
+                <!-- Top Row: Title and Status -->
+                <Grid Grid.Row="0"
+                      Grid.Column="1"
+                      ColumnDefinitions="*,Auto"
+                      Margin="0,0,0,6">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding Title}"
+                               FontWeight="SemiBold"
+                               FontSize="13"
+                               Foreground="#FFFFFF"
+                               TextTrimming="CharacterEllipsis"/>
+
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding Status}"
+                               FontSize="12"
+                               Foreground="{DynamicResource AccentLightBrush}"
+                               FontWeight="Medium"
+                               Margin="12,0,0,0"/>
+                </Grid>
+
+                <!-- Middle Row: Progress Bar -->
+                <ProgressBar Grid.Row="1"
+                             Grid.Column="1"
+                             Minimum="0"
+                             Maximum="{Binding Maximum}"
+                             Value="{Binding Value}"
+                             IsIndeterminate="{Binding IsIndeterminate}"
+                             Height="6"
+                             CornerRadius="3"
+                             Background="#38383E"
+                             Classes="operation-progress"
+                             Classes.paused="{Binding IsPaused}"
+                             Margin="0,0,0,6"/>
+
+                <!-- Bottom Row: Text and Current Item -->
+                <Grid Grid.Row="2"
+                      Grid.Column="1"
+                      ColumnDefinitions="Auto,*,Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding Text}"
+                               FontSize="12"
+                               Foreground="#CCCCCC"/>
+
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding Item}"
+                               FontSize="12"
+                               Foreground="#88888E"
+                               TextTrimming="CharacterEllipsis"
+                               MaxWidth="300"/>
+                </Grid>
+
+                <!-- Pause and Cancel Buttons -->
+                <StackPanel Grid.Row="0"
+                            Grid.RowSpan="3"
+                            Grid.Column="2"
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            Margin="16,0,0,0"
+                            VerticalAlignment="Center">
+                    <Button Classes="operation-action"
+                            Click="OnPauseOperationClick"
+                            IsVisible="{Binding CanPause}">
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="6">
+                            <Image Source="{markup:Icon Key=pause}"
+                                   Width="12"
+                                   Height="12"
+                                   IsVisible="{Binding !IsPaused}"/>
+
+                            <Image Source="{markup:Icon Key=play}"
+                                   Width="12"
+                                   Height="12"
+                                   IsVisible="{Binding IsPaused}"/>
+
+                            <TextBlock Text="{markup:Translate Key=Pause}"
+                                       FontSize="12"
+                                       Foreground="#EEEEEE"
+                                       IsVisible="{Binding !IsPaused}"/>
+
+                            <TextBlock Text="{markup:Translate Key=Resume}"
+                                       FontSize="12"
+                                       Foreground="#EEEEEE"
+                                       IsVisible="{Binding IsPaused}"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Button Classes="operation-action"
+                            Click="OnCancelOperationClick"
+                            IsVisible="{Binding CanCancel}">
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="6">
+                            <Image Source="{markup:Icon Key=close}"
+                                   Width="12"
+                                   Height="12"/>
+
+                            <TextBlock Text="{markup:Translate Key=Cancel}"
+                                       FontSize="12"
+                                       Foreground="#EEEEEE"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
     </Window.Resources>
 
     <Grid RowDefinitions="Auto,Auto,*,Auto,Auto,Auto">
@@ -2203,9 +2341,17 @@
                 <Grid ColumnDefinitions="*,Auto"
                       IsVisible="{Binding HasMultipleOperations}">
 
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding OperationCountText}"
+                               FontSize="12"
+                               Foreground="#88888E"
+                               VerticalAlignment="Center"
+                               IsVisible="{Binding ShowAllOperations}"/>
+
                     <ScrollViewer Grid.Column="0"
                                   HorizontalScrollBarVisibility="Auto"
-                                  VerticalScrollBarVisibility="Disabled">
+                                  VerticalScrollBarVisibility="Disabled"
+                                  IsVisible="{Binding !ShowAllOperations}">
                         <ItemsControl ItemsSource="{Binding Operations}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -2253,6 +2399,7 @@
 
                         <Button Classes="crumb-scroll"
                                 Click="OnPreviousOperationClick"
+                                IsVisible="{Binding !ShowAllOperations}"
                                 ToolTip.Tip="{markup:Translate Key=PreviousOperation}">
                             <Image Source="{markup:Icon Key=arrow-left}"
                                    Width="12"
@@ -2262,112 +2409,56 @@
                         <TextBlock Text="{Binding OperationPosition}"
                                    FontSize="11"
                                    Foreground="#88888E"
-                                   VerticalAlignment="Center"/>
+                                   VerticalAlignment="Center"
+                                   IsVisible="{Binding !ShowAllOperations}"/>
 
                         <Button Classes="crumb-scroll"
                                 Click="OnNextOperationClick"
+                                IsVisible="{Binding !ShowAllOperations}"
                                 ToolTip.Tip="{markup:Translate Key=NextOperation}">
                             <Image Source="{markup:Icon Key=arrow-right}"
+                                   Width="12"
+                                   Height="12"/>
+                        </Button>
+
+                        <Button Classes="crumb-scroll"
+                                Click="OnToggleOperationListClick"
+                                IsVisible="{Binding !ShowAllOperations}"
+                                ToolTip.Tip="{markup:Translate Key=ShowAllOperations}">
+                            <Image Source="{markup:Icon Key=arrow-up}"
+                                   Width="12"
+                                   Height="12"/>
+                        </Button>
+
+                        <Button Classes="crumb-scroll"
+                                Click="OnToggleOperationListClick"
+                                IsVisible="{Binding ShowAllOperations}"
+                                ToolTip.Tip="{markup:Translate Key=CollapseOperations}">
+                            <Image Source="{markup:Icon Key=arrow-down}"
                                    Width="12"
                                    Height="12"/>
                         </Button>
                     </StackPanel>
                 </Grid>
 
-                <Panel DataContext="{Binding SelectedOperation}">
-                    <Grid x:DataType="vm:OperationProgressViewModel"
-                          ColumnDefinitions="Auto,*,Auto"
-                          RowDefinitions="Auto,Auto,Auto">
+                <ContentControl Content="{Binding SelectedOperation}"
+                                ContentTemplate="{StaticResource OperationTemplate}"
+                                HorizontalContentAlignment="Stretch"
+                                IsVisible="{Binding !ShowOperationList}"/>
 
-                        <!-- Icon -->
-                        <Panel Grid.Row="0"
-                               Grid.RowSpan="3"
-                               Grid.Column="0"
-                               Width="36"
-                               Height="36"
-                               Margin="0,0,14,0"
-                               VerticalAlignment="Center">
-                            <Image Source="{Binding Icon}"
-                                   Width="26"
-                                   Height="26"/>
-                        </Panel>
-
-                        <!-- Top Row: Title and Status -->
-                        <Grid Grid.Row="0"
-                              Grid.Column="1"
-                              ColumnDefinitions="*,Auto"
-                              Margin="0,0,0,6">
-                            <TextBlock Grid.Column="0"
-                                       Text="{Binding Title}"
-                                       FontWeight="SemiBold"
-                                       FontSize="13"
-                                       Foreground="#FFFFFF"
-                                       TextTrimming="CharacterEllipsis"/>
-
-                            <TextBlock Grid.Column="1"
-                                       Text="{Binding Status}"
-                                       FontSize="12"
-                                       Foreground="{DynamicResource AccentLightBrush}"
-                                       FontWeight="Medium"
-                                       Margin="12,0,0,0"/>
-                        </Grid>
-
-                        <!-- Middle Row: Progress Bar -->
-                        <ProgressBar Grid.Row="1"
-                                     Grid.Column="1"
-                                     Minimum="0"
-                                     Maximum="{Binding Maximum}"
-                                     Value="{Binding Value}"
-                                     IsIndeterminate="{Binding IsIndeterminate}"
-                                     Height="6"
-                                     CornerRadius="3"
-                                     Background="#38383E"
-                                     Foreground="{DynamicResource AccentBrush}"
-                                     Margin="0,0,0,6"/>
-
-                        <!-- Bottom Row: Text and Current Item -->
-                        <Grid Grid.Row="2"
-                              Grid.Column="1"
-                              ColumnDefinitions="Auto,*,Auto">
-                            <TextBlock Grid.Column="0"
-                                       Text="{Binding Text}"
-                                       FontSize="12"
-                                       Foreground="#CCCCCC"/>
-
-                            <TextBlock Grid.Column="2"
-                                       Text="{Binding Item}"
-                                       FontSize="12"
-                                       Foreground="#88888E"
-                                       TextTrimming="CharacterEllipsis"
-                                       MaxWidth="300"/>
-                        </Grid>
-
-                        <!-- Cancel Button -->
-                        <Button Grid.Row="0"
-                                Grid.RowSpan="3"
-                                Grid.Column="2"
-                                Click="OnCancelOperationClick"
-                                IsVisible="{Binding CanCancel}"
-                                Background="Transparent"
-                                BorderBrush="#44444A"
-                                BorderThickness="1"
-                                CornerRadius="6"
-                                Padding="10,6"
-                                Margin="16,0,0,0"
-                                VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal"
-                                        Spacing="6">
-                                <Image Source="{markup:Icon Key=close}"
-                                       Width="12"
-                                       Height="12"/>
-
-                                <TextBlock Text="{markup:Translate Key=Cancel}"
-                                           FontSize="12"
-                                           Foreground="#EEEEEE"/>
-                            </StackPanel>
-                        </Button>
-                    </Grid>
-                </Panel>
+                <ScrollViewer MaxHeight="300"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto"
+                              IsVisible="{Binding ShowOperationList}">
+                    <ItemsControl ItemsSource="{Binding Operations}"
+                                  ItemTemplate="{StaticResource OperationTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="14"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                </ScrollViewer>
             </StackPanel>
         </Border>
 

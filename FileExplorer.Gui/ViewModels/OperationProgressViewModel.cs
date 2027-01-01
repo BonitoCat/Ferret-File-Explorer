@@ -1,5 +1,6 @@
 using System;
 using Avalonia.Media;
+using FileExplorer.Core.Models;
 using FileExplorer.Gui.Services;
 
 namespace FileExplorer.Gui.ViewModels;
@@ -15,9 +16,27 @@ public class OperationProgressViewModel : ViewModelBase
     private bool _isIndeterminate;
     private bool _isSelected;
     private bool _isCancelling;
+    private bool _isPaused;
+    private string _statusAfterPause = "";
+    private TransferPause? _pause;
     private IImage? _icon;
 
     public Action? CancelAction { get; set; }
+
+    public TransferPause? Pause
+    {
+        get => _pause;
+        set
+        {
+            if (value == null)
+            {
+                Resume();
+            }
+
+            _pause = value;
+            OnPropertyChanged(nameof(CanPause));
+        }
+    }
 
     public string Title
     {
@@ -32,6 +51,13 @@ public class OperationProgressViewModel : ViewModelBase
         {
             if (_isCancelling)
             {
+                return;
+            }
+
+            if (_isPaused)
+            {
+                _statusAfterPause = value;
+                SetProperty(ref _status, GetPauseStatus());
                 return;
             }
 
@@ -99,6 +125,12 @@ public class OperationProgressViewModel : ViewModelBase
         set => SetProperty(ref _icon, value);
     }
 
+    public bool IsPaused => _isPaused;
+
+    public bool CanPause => _pause != null && !_isCancelling;
+
+    public bool LosesFileOnPause => CanPause && !_isPaused && _pause!.CurrentFileEffect == PauseEffect.RestartFile;
+
     public bool CanCancel => CancelAction != null && !_isCancelling;
 
     public string PercentText => IsIndeterminate || Maximum <= 0 ? "" : $"{Math.Clamp(Value / Maximum * 100, 0, 100):0}%";
@@ -110,10 +142,58 @@ public class OperationProgressViewModel : ViewModelBase
             return;
         }
 
+        SetPaused(false);
         Status = LocalizationService.Get("Cancelling");
         _isCancelling = true;
         OnPropertyChanged(nameof(CanCancel));
+        OnPropertyChanged(nameof(CanPause));
 
         CancelAction.Invoke();
+    }
+
+    public void TogglePause(bool finishCurrentFile = false)
+    {
+        if (!CanPause)
+        {
+            return;
+        }
+
+        if (_isPaused)
+        {
+            Resume();
+            return;
+        }
+
+        _pause!.Pause(finishCurrentFile);
+        SetPaused(true);
+        Status = _status;
+    }
+
+    private string GetPauseStatus()
+    {
+        return LocalizationService.Get(_pause?.CurrentFileEffect switch
+        {
+            PauseEffect.RestartFile when !_pause.FinishesCurrentFile => "PausedRestartsFile",
+            PauseEffect.RestartFile => "PausesAfterFile",
+            PauseEffect.FinishFile => "PausesAfterFile",
+            _ => "Paused",
+        });
+    }
+
+    private void Resume()
+    {
+        if (!_isPaused)
+        {
+            return;
+        }
+
+        SetPaused(false);
+        Status = _statusAfterPause;
+        _pause?.Resume();
+    }
+
+    private void SetPaused(bool isPaused)
+    {
+        SetProperty(ref _isPaused, isPaused, nameof(IsPaused));
     }
 }
