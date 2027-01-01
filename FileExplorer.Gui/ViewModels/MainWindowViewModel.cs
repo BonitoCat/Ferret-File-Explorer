@@ -2855,6 +2855,34 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         return FileUtils.CanRead(path, true);
     }
 
+    private const int MaxUnmountRetries = 5;
+
+    private static readonly TimeSpan UnmountRetryDelay = TimeSpan.FromMilliseconds(300);
+
+    private async Task<(bool Success, string Error)> UnmountWithoutPreviewsAsync(string path)
+    {
+        bool isShare = GvfsPath.TryGetMountRoot(path, out string mountRoot);
+        string folder = isShare ? mountRoot : path;
+        try
+        {
+            bool stoppedPreviews = await ThumbnailService.StopLoadingAsync(folder);
+            (bool success, string error) = await _networkService.UnmountAsync(path);
+
+            // A share stays busy for a moment after its files were closed.
+            for (int retry = 0; !success && isShare && stoppedPreviews && retry < MaxUnmountRetries; retry++)
+            {
+                await Task.Delay(UnmountRetryDelay);
+                (success, error) = await _networkService.UnmountAsync(path);
+            }
+
+            return (success, error);
+        }
+        finally
+        {
+            ThumbnailService.AllowLoading(folder);
+        }
+    }
+
     public async Task DismountPlaceAsync(PlaceItem item)
     {
         if (item.IsHeader || string.IsNullOrEmpty(item.Path) || PathManager.IsRoot(item.Path))
@@ -2871,7 +2899,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             }
         }
 
-        (bool success, string error) = await _networkService.UnmountAsync(item.Path);
+        (bool success, string error) = await UnmountWithoutPreviewsAsync(item.Path);
         LoadPlaces();
 
         if (success)
