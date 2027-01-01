@@ -68,6 +68,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private bool _isPathEditing;
     private PaneViewModel _activePane;
     private OperationProgressViewModel? _selectedOperation;
+    private bool _showAllOperations = GuiSettings.OperationsExpanded;
     private int _externalLoadingCount;
     private int _addonErrorCount;
 
@@ -185,6 +186,23 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     public bool HasMultipleOperations => Operations.Count > 1;
 
+    public bool ShowAllOperations
+    {
+        get => _showAllOperations;
+        set
+        {
+            if (SetProperty(ref _showAllOperations, value))
+            {
+                GuiSettings.OperationsExpanded = value;
+                OnPropertyChanged(nameof(ShowOperationList));
+            }
+        }
+    }
+
+    public bool ShowOperationList => ShowAllOperations && HasMultipleOperations;
+
+    public string OperationCountText => LocalizationService.Format("OperationCount", Operations.Count);
+
     public string OperationPosition => SelectedOperation == null ? "" : $"{Operations.IndexOf(SelectedOperation) + 1} / {Operations.Count}";
 
     public int AddonErrorCount
@@ -261,6 +279,8 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     {
         OnPropertyChanged(nameof(IsOperationInProgress));
         OnPropertyChanged(nameof(HasMultipleOperations));
+        OnPropertyChanged(nameof(ShowOperationList));
+        OnPropertyChanged(nameof(OperationCountText));
         OnPropertyChanged(nameof(OperationPosition));
     }
 
@@ -2078,11 +2098,6 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public void CancelOperation()
-    {
-        SelectedOperation?.Cancel();
-    }
-
     public void TransferItemsTo(IEnumerable<string> paths, string destinationDirectory, bool isCopy, bool applyRules = true)
     {
         _ = TransferItemsToAsync(paths, destinationDirectory, isCopy, applyRules);
@@ -2209,6 +2224,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         using CancellationTokenSource cts = new();
         CancellationToken token = cts.Token;
+        TransferPause pause = new();
         List<string> undeleted = new();
 
         string destName = PathManager.GetName(destinationDirectory);
@@ -2225,6 +2241,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             Status = LocalizationService.Get("Calculating"),
             Icon = IconService.Get(isCopy ? "copy" : "cut"),
             CancelAction = () => cts.Cancel(),
+            Pause = pause,
         };
         AddOperation(progressView);
 
@@ -2243,8 +2260,9 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             ClipboardMode mode = isCopy ? ClipboardMode.Copy : ClipboardMode.Cut;
             List<TransferStep> steps = new();
-            List<string> targets = await Task.Run(() => _operationService.TransferAsync(destinationDirectory, mode, pathList, ConflictResolver, steps, progress, token, applyRules, undeleted), token);
+            List<string> targets = await Task.Run(() => _operationService.TransferAsync(destinationDirectory, mode, pathList, ConflictResolver, steps, progress, token, applyRules, undeleted, pause), token);
             RecordTransfer(steps, isCopy);
+            progressView.Pause = null;
             progressView.Status = LocalizationService.Get("FinishingTransfer");
             progressView.Item = "";
             await WaitForTargetsAsync(targets, token);
@@ -2269,6 +2287,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         finally
         {
             progressView.CancelAction = null;
+            progressView.Pause = null;
             RemoveOperation(progressView);
             Refresh();
         }
@@ -2521,6 +2540,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     {
         using CancellationTokenSource cts = new();
         CancellationToken token = cts.Token;
+        TransferPause pause = new();
         OperationProgressViewModel progressView = new()
         {
             Title = LocalizationService.Format("CopyTitleOne", 1, destinationName),
@@ -2528,6 +2548,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             Status = LocalizationService.Get("Calculating"),
             Icon = IconService.Get("copy"),
             CancelAction = () => cts.Cancel(),
+            Pause = pause,
         };
         AddOperation(progressView);
 
@@ -2543,12 +2564,13 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             await Task.Run(async () =>
             {
                 Directory.CreateDirectory(slot);
-                await _operationService.TransferAsync(slot, ClipboardMode.Copy, [source], progress, token);
+                await _operationService.TransferAsync(slot, ClipboardMode.Copy, [source], null, null, progress, token, pause: pause);
             }, token);
         }
         finally
         {
             progressView.CancelAction = null;
+            progressView.Pause = null;
             RemoveOperation(progressView);
         }
     }

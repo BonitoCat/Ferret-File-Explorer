@@ -47,6 +47,12 @@ public static class GuiSettings
         set => SetBool("show_hidden_files", value);
     }
 
+    public static bool OperationsExpanded
+    {
+        get => GetBool("operations_expanded", false);
+        set => SetBool("operations_expanded", value);
+    }
+
     public static string? ColumnWidths
     {
         get => GetString("column_widths");

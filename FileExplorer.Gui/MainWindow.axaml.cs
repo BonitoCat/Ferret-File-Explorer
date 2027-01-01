@@ -2808,7 +2808,35 @@ public partial class MainWindow : Window
 
     private void OnCancelOperationClick(object? sender, RoutedEventArgs e)
     {
-        ViewModel.CancelOperation();
+        if (sender is Button { DataContext: OperationProgressViewModel operation })
+        {
+            operation.Cancel();
+        }
+    }
+
+    private async void OnPauseOperationClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: OperationProgressViewModel operation })
+        {
+            return;
+        }
+
+        if (!operation.LosesFileOnPause)
+        {
+            operation.TogglePause();
+            return;
+        }
+
+        PauseChoice choice = await new PauseDialog(operation).ShowDialog<PauseChoice>(this);
+        if (choice != PauseChoice.KeepCopying && !operation.IsPaused)
+        {
+            operation.TogglePause(choice == PauseChoice.AfterFile);
+        }
+    }
+
+    private void OnToggleOperationListClick(object? sender, RoutedEventArgs e)
+    {
+        ViewModel.ShowAllOperations = !ViewModel.ShowAllOperations;
     }
 
     private void OnOperationTabClick(object? sender, RoutedEventArgs e)
