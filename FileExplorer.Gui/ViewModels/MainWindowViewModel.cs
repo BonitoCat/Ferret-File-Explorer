@@ -36,6 +36,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly FileExecutionService _executionService = new();
     private readonly BookmarkService _bookmarkService = new();
     private readonly NetworkService _networkService = new();
+    private readonly HashSet<string> _connectingShares = new(StringComparer.OrdinalIgnoreCase);
     private readonly NetworkBookmarkService _networkBookmarkService = new();
     private readonly string _associationsPath;
 
@@ -2814,33 +2815,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (IsNetworkUri(path))
         {
-            Task.Run(async () =>
-            {
-                NetworkMountResult result = await _networkService.ConnectUriAsync(path, GetNetworkPassword(path));
-                if (result.Success && Directory.Exists(result.MountPath))
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        LoadPlaces();
-                        NavigateTo(result.MountPath);
-                    });
-                }
-                else if (result.NeedsCredentials && NetworkLoginRequested != null)
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        StatusText = LocalizationService.Format("NetworkLoginRequired", result.DisplayName);
-                        NetworkLoginRequested.Invoke(result.Info);
-                    });
-                }
-                else
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        StatusText = LocalizationService.Format("ConnectionFailedWithError", result.ErrorMessage);
-                    });
-                }
-            });
+            _ = OpenNetworkUriAsync(path);
             return;
         }
 
@@ -2906,33 +2881,96 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void OpenNetworkShare(FileItemViewModel item)
+    public bool TryBeginConnecting(string uri)
+    {
+        return _connectingShares.Add(GetShareKey(uri));
+    }
+
+    public void EndConnecting(string uri)
+    {
+        _connectingShares.Remove(GetShareKey(uri));
+    }
+
+    private static string GetShareKey(string uri)
+    {
+        return Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed) ? $"{parsed.Scheme}://{parsed.Authority}{parsed.AbsolutePath}".TrimEnd('/') : uri;
+    }
+
+    private async Task<(NetworkMountResult? Result, string Error)> ConnectAsync(Func<Task<NetworkMountResult>> connect)
+    {
+        SetExternalLoading(true);
+        try
+        {
+            return await Task.Run(async () =>
+            {
+                NetworkMountResult result = await connect();
+                bool isOpen = result.Success && Directory.Exists(result.MountPath);
+                return (result with { Success = isOpen }, result.ErrorMessage);
+            });
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+        finally
+        {
+            SetExternalLoading(false);
+        }
+    }
+
+    private async Task OpenNetworkUriAsync(string uri)
+    {
+        if (!TryBeginConnecting(uri))
+        {
+            return;
+        }
+
+        StatusText = LocalizationService.Get("Connecting");
+        (NetworkMountResult? result, string error) = await ConnectAsync(() => _networkService.ConnectUriAsync(uri, GetNetworkPassword(uri)));
+        EndConnecting(uri);
+
+        if (result is { Success: true })
+        {
+            LoadPlaces();
+            NavigateTo(result.MountPath);
+        }
+        else if (result is { NeedsCredentials: true } && NetworkLoginRequested != null)
+        {
+            StatusText = LocalizationService.Format("NetworkLoginRequired", result.DisplayName);
+            NetworkLoginRequested.Invoke(result.Info);
+        }
+        else
+        {
+            StatusText = LocalizationService.Format("ConnectionFailedWithError", error);
+        }
+    }
+
+    private async Task OpenNetworkShareAsync(FileItemViewModel item)
     {
         string uri = item.FullPath;
         string name = item.Name;
-        StatusText = LocalizationService.Format("ConnectingTo", name);
-
-        Task.Run(async () =>
+        if (!TryBeginConnecting(uri))
         {
-            NetworkMountResult result = await _networkService.ConnectBrowsedShareAsync(uri);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (result.NeedsCredentials && NetworkLoginRequested != null)
-                {
-                    StatusText = LocalizationService.Format("NetworkLoginRequired", name);
-                    NetworkLoginRequested.Invoke(result.Info);
-                    return;
-                }
+            return;
+        }
 
-                if (!result.Success || !Directory.Exists(result.MountPath))
-                {
-                    StatusText = LocalizationService.Format("NetworkShareMountFailed", name, result.ErrorMessage);
-                    return;
-                }
+        StatusText = LocalizationService.Format("ConnectingTo", name);
+        (NetworkMountResult? result, string error) = await ConnectAsync(() => _networkService.ConnectBrowsedShareAsync(uri));
+        EndConnecting(uri);
 
-                OpenMountedShare(result.MountPath);
-            });
-        });
+        if (result is { NeedsCredentials: true } && NetworkLoginRequested != null)
+        {
+            StatusText = LocalizationService.Format("NetworkLoginRequired", name);
+            NetworkLoginRequested.Invoke(result.Info);
+        }
+        else if (result is { Success: true })
+        {
+            OpenMountedShare(result.MountPath);
+        }
+        else
+        {
+            StatusText = LocalizationService.Format("NetworkShareMountFailed", name, error);
+        }
     }
 
     public void OpenMountedShare(string mountPath)
@@ -3297,7 +3335,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (ActivePane.IsVirtual && !NetworkBrowseService.IsBrowseLocation(item.FullPath))
         {
-            OpenNetworkShare(item);
+            _ = OpenNetworkShareAsync(item);
             return;
         }
 
